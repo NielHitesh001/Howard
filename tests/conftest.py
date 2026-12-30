@@ -388,14 +388,12 @@ def written_sidecar(sidecar_path: Path, sample_sidecar_payload: dict) -> Path:
 
 @pytest.fixture(autouse=True)
 def _testclient_is_local():
-    """TestClient sends Host: testserver; treat it as this PC so the phone-pairing
-    guard only bites in tests that send a phone's Host on purpose. Not via
-    monkeypatch: some fixtures call monkeypatch.undo() mid-test."""
-    from ultron import phone_link
+    """TestClient sends Host: testserver; treat it as this Mac."""
+    from ultron.server import ultron_brain
 
-    phone_link.LOCAL_HOSTS.add("testserver")
+    ultron_brain._LOCAL_HOSTS.add("testserver")
     yield
-    phone_link.LOCAL_HOSTS.discard("testserver")
+    ultron_brain._LOCAL_HOSTS.discard("testserver")
 
 
 @pytest.fixture(autouse=True)

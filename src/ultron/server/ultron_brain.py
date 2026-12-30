@@ -3619,31 +3619,35 @@ _ALLOWED_ORIGINS = {
 }  # the Android app's webview (any other app is a local program anyway)
 
 
+_LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+def _host_of(raw: str | None) -> str:
+    h = (raw or "").strip().lower()
+    if h.startswith("["):
+        return h[1:].split("]", 1)[0]
+    return h.split(":", 1)[0]
+
+
+def _is_local_request(request: Request) -> bool:
+    return _host_of(request.headers.get("host")) in _LOCAL_HOSTS
+
+
 def _check(request: Request, json_body: bool = False) -> None:
     """CSRF + DNS-rebinding guard for every Ultron route.
 
-    A foreign Origin is refused (CSRF). The Host header must be this PC:
+    A foreign Origin is refused (CSRF). The Host header must be this Mac:
     a DNS-rebinding page would send its own domain as Host, and same-origin
     GETs carry no Origin, so this is what keeps it from reading the action
     log, reminders or app usage.
     """
-    from ultron import owner_lock, phone_link
+    from ultron import owner_lock
 
     origin = request.headers.get("origin")
-    local = phone_link.is_local(request.headers)
-    phone = not local and phone_link.verify(request.headers.get(phone_link.HEADER))
-    # The phone's web app comes from this PC's own ts.net address.
-    web_app = phone and phone_link.phone_origin_allowed(
-        origin,
-        request.headers.get("host"),
-        relayed=phone_link.host_of(request.headers.get("host"))
-        in phone_link.LOCAL_HOSTS,
-    )
-    if origin is not None and origin not in _ALLOWED_ORIGINS and not web_app:
+    if origin is not None and origin not in _ALLOWED_ORIGINS:
         raise HTTPException(status_code=403, detail="Origin not allowed")
 
-    # Off this PC: only the paired phone (Tailscale), carrying its key.
-    if not local and not phone:
+    if not _is_local_request(request):
         raise HTTPException(status_code=403, detail="Host not allowed")
 
     owner_lock.owner_ok.set(owner_lock.verify(request.headers.get("x-ultron-owner")))
@@ -4649,104 +4653,6 @@ def ultron_owner_del(request: Request) -> dict[str, bool]:
 
     owner_lock.disable()
     return {"locked": False}
-
-
-def _local_only(request: Request) -> None:
-    from ultron import phone_link
-
-    if not phone_link.is_local(request.headers):
-        raise HTTPException(status_code=403, detail="Only from this PC")
-
-
-def _tailnet_address() -> str | None:
-    """https://<this PC>.<tailnet>.ts.net when Tailscale is running, else None."""
-    from ultron import phone_link
-
-    try:
-        status = json.loads(phone_link.tailscale("status", "--json"))
-        name = status["Self"]["DNSName"].rstrip(".")
-        return f"https://{name}" if name else None
-    except Exception:
-        return None
-
-
-@ultron_router.get("/v1/ultron/phone")
-def ultron_phone_get(request: Request) -> dict[str, Any]:
-    _check(request)
-    from ultron import phone_link
-
-    return {"paired": phone_link.paired()}
-
-
-@ultron_router.post("/v1/ultron/phone")
-def ultron_phone_pair(request: Request) -> dict[str, Any]:
-    """Make (or show again) the phone pairing key. Only from this PC, never the phone."""
-    _check(request)
-    _local_only(request)
-    from ultron import phone_link
-
-    key, address = phone_link.pair(), _tailnet_address()
-    port = request.scope["server"][1]  # the one Ultron really runs on
-    link = phone_link.serve(port) if address else {"state": "manual"}
-    return {"paired": True, "key": key, "address": address, "port": port, "link": link}
-
-
-@ultron_router.get("/v1/ultron/phone/keys")
-def ultron_phone_keys(
-    request: Request, response: Response, paid: bool = False
-) -> dict[str, Any]:
-    """The PC's AI keys, so its paired phone also works away from the PC.
-
-    Only for a request carrying the pairing key, even from this PC, and only the
-    brain's keys: mail, Telegram and calendar secrets in the same file never leave.
-    Paid keys (Claude, OpenAI, custom provider) stay on the PC unless paid=1.
-    """
-    _check(request)
-    from ultron import phone_link
-    from ultron.server.cloud_router import _load_keys
-
-    if not phone_link.verify(request.headers.get(phone_link.HEADER)):
-        raise HTTPException(status_code=403, detail="Only for the paired phone")
-    response.headers["Cache-Control"] = "no-store"
-    saved = _load_keys()
-
-    def key_for(provider_name: str) -> str:
-        env_var = PROVIDERS[provider_name][1]
-        return os.environ.get(env_var) or saved.get(env_var, "")
-
-    free = {"nvidia": "nvidia", "openrouter": "openrouter", "gemini": "google"}
-    paid_names = {"claude": "claude", "openai": "openai"}
-    out: dict[str, Any] = {phone: key_for(name) for name, phone in free.items()}
-    paid_keys = {phone: key_for(name) for name, phone in paid_names.items()}
-    other: dict[str, str] | None = None
-    provider = os.environ.get("ULTRON_PROVIDER", "").strip().lower()
-    if provider in PROVIDERS and provider not in (free | paid_names):
-        url, headers, model = _endpoint(BRAIN_MODEL)
-        key = headers["Authorization"].removeprefix("Bearer ")
-        if url.startswith("https://") and key:  # a server on this PC is no use away
-            other = {
-                "base": url.removesuffix("/chat/completions"),
-                "key": key,
-                "model": model,
-            }
-    out["paid_available"] = [phone for phone, val in paid_keys.items() if val] + (
-        ["other"] if other else []
-    )
-    if paid:
-        out.update(paid_keys)
-        if other:
-            out["other"] = other
-    return out
-
-
-@ultron_router.delete("/v1/ultron/phone")
-def ultron_phone_unpair(request: Request) -> dict[str, bool]:
-    _check(request)
-    _local_only(request)
-    from ultron import phone_link
-
-    phone_link.unpair()
-    return {"paired": False}
 
 
 def _history_file():  # noqa: ANN202

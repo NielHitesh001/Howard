@@ -68,14 +68,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
 
     @staticmethod
     def _paired_phone(request: Request) -> bool:
-        """The phone's own key stands in for the PC's API key, which stays here."""
-        from ultron import phone_link
-
-        return (
-            not phone_link.is_local(request.headers)
-            and phone_link.verify(request.headers.get(phone_link.HEADER))
-            and phone_link.phone_route_allowed(request.url.path)
-        )
+        return False
 
     @staticmethod
     def _is_cors_preflight(request: Request) -> bool:
