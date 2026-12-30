@@ -246,11 +246,31 @@ def create_app(
         synchronize_runtime_cache=True,
     )
 
-    app = FastAPI(
-        title="Ultron API",
-        description="OpenAI-compatible API server for Ultron",
-        version="0.1.0",
+    _enable_docs = (
+        os.environ.get("ULTRON_ENABLE_API_DOCS", "").strip().lower()
+        in {"1", "true", "yes"}
+        or os.environ.get("OPENJARVIS_ENABLE_API_DOCS", "").strip().lower()
+        in {"1", "true", "yes"}
     )
+    app = FastAPI(
+        title="Howard (Open Ultron) API",
+        description="Local-first macOS OpenAI-compatible API server for Howard (Open Ultron)",
+        version="0.1.0",
+        docs_url="/docs" if _enable_docs else None,
+        redoc_url="/redoc" if _enable_docs else None,
+        openapi_url="/openapi.json" if _enable_docs else None,
+    )
+
+    @app.middleware("http")
+    async def _security_headers_middleware(request, call_next):
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault(
+            "Permissions-Policy", "geolocation=(), payment=()"
+        )
+        return response
 
     from fastapi.middleware.cors import CORSMiddleware
 

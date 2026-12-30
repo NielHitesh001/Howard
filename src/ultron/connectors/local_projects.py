@@ -1,19 +1,15 @@
 """Read-only local project awareness connector & background indexing daemon.
 
-Reuses OpenUltron's existing Data Sources infrastructure:
+Reuses Howard (Open Ultron)'s existing Data Sources infrastructure:
 - ``KnowledgeStore`` (~/.openjarvis/knowledge.db)
 - ``IngestionPipeline`` + ``SemanticChunker``
 - ``HybridSearch`` (BM25 + optional dense vectors)
 - ``SyncEngine`` (~/.openjarvis/sync_state.db)
 - ``SyncScheduler`` (120s background refresh)
 
-Indexes **only** the 4 confirmed project directories (read-only):
-- ``md_platform`` (+ active on-disk worktrees, delta-only to avoid duplication)
-- ``market-risk-engine`` (``01-market-risk-engine``, never walks ``/Volumes/Niel`` root)
-- ``satcom-protocol``
-- ``luv-flicker`` (``/Users/nielhitesh/LUV---Flicker-``, newer than ``/Volumes/Niel/Store``)
-
-Deferred/unconfirmed repositories are explicitly rejected by guardrails.
+Indexed project roots are loaded from the user's local (git-ignored) config
+file ``~/.openjarvis/projects.json`` (or ``ULTRON_PROJECTS_CONFIG``). When
+absent, the connector safely indexes zero projects.
 """
 
 from __future__ import annotations
@@ -48,6 +44,7 @@ logger = logging.getLogger(__name__)
 SOURCE_NAME = "local_project"
 CONNECTOR_ID = "local_projects"
 
+DEFAULT_PROJECTS_CONFIG_PATH = DEFAULT_CONFIG_DIR / "projects.json"
 DEFAULT_STATE_PATH = DEFAULT_CONFIG_DIR / "connectors" / "local_projects_state.json"
 DEFAULT_RO_GITHUB_TOKEN_PATH = (
     DEFAULT_CONFIG_DIR / "connectors" / "github_readonly.json"
@@ -56,12 +53,7 @@ DEFAULT_GITHUB_TOKEN_PATH = DEFAULT_CONFIG_DIR / "connectors" / "github.json"
 
 _HOME = Path.home()
 _CODEX_WORKTREES_ROOT = _HOME / ".codex" / "worktrees"
-_VOLUMES_NIEL = Path("/Volumes/Niel")
-
-_ALLOWED_WORKTREE_PARENTS: tuple[Path, ...] = (
-    _VOLUMES_NIEL,
-    _CODEX_WORKTREES_ROOT,
-)
+_ALLOWED_WORKTREE_PARENTS: tuple[Path, ...] = (_CODEX_WORKTREES_ROOT,)
 
 # Strictly excluded / deferred project names (never index or touch in this phase).
 _DEFERRED_PROJECT_NAMES: frozenset[str] = frozenset(
@@ -241,59 +233,73 @@ class ProjectSpec:
     git_tracked_only: bool = False
 
 
-CONFIRMED_PROJECTS: tuple[ProjectSpec, ...] = (
-    ProjectSpec(
-        project_id="md_platform",
-        root=Path("/Volumes/Niel/Market Data Collection Engine."),
-        github_repo="NielHitesh001/md_platform",
-        aliases=(
-            "md_platform",
-            "md platform",
-            "market data collection",
-            "market data engine",
-            "marketdata",
-        ),
-        include_worktrees=True,
-    ),
-    ProjectSpec(
-        project_id="market-risk-engine",
-        root=Path("/Volumes/Niel/FInance Institution Projects/01-market-risk-engine"),
-        github_repo="NielHitesh001/complete-finance-project",
-        aliases=(
-            "market-risk-engine",
-            "01-market-risk-engine",
-            "market risk engine",
-            "risk engine",
-            "market risk",
-            "var_engine",
-            "market_data_engine",
-        ),
-        include_worktrees=False,
-        git_subpath_hint=(
-            "FInance Institution Projects/01-market-risk-engine",
-            "01-market-risk-engine",
-        ),
-    ),
-    ProjectSpec(
-        project_id="satcom-protocol",
-        root=Path("/Volumes/Niel/satcom-protocol-main"),
-        github_repo="NielHitesh001/satcom-protocol",
-        aliases=("satcom-protocol", "satcom protocol", "satcom"),
-        include_worktrees=True,
-    ),
-    ProjectSpec(
-        project_id="luv-flicker",
-        root=_HOME / "LUV---Flicker-",
-        github_repo="NielHitesh001/LUV---Flicker-",
-        aliases=(
-            "luv-flicker",
-            "luv---flicker",
-            "luv flicker",
-            "flicker",
-        ),
-        include_worktrees=True,
-    ),
-)
+def _load_projects_config(
+    config_path: Optional[Path] = None,
+) -> tuple[tuple[ProjectSpec, ...], tuple[Path, ...]]:
+    """Load local project specs from ``~/.openjarvis/projects.json`` (safe empty fallback)."""
+    raw_env = os.environ.get("ULTRON_PROJECTS_CONFIG", "").strip()
+    path = config_path or (
+        Path(raw_env).expanduser() if raw_env else DEFAULT_PROJECTS_CONFIG_PATH
+    )
+    if not path.is_file():
+        return (), (_CODEX_WORKTREES_ROOT,)
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        logger.warning("Could not read local projects config %s: %s", path, exc)
+        return (), (_CODEX_WORKTREES_ROOT,)
+
+    raw_items = payload.get("projects", []) if isinstance(payload, dict) else payload
+    if not isinstance(raw_items, list):
+        return (), (_CODEX_WORKTREES_ROOT,)
+
+    specs: list[ProjectSpec] = []
+    parents: list[Path] = [_CODEX_WORKTREES_ROOT]
+    if isinstance(payload, dict):
+        for p in payload.get("allowed_worktree_parents", []) or []:
+            if isinstance(p, str) and p.strip():
+                parents.append(Path(p).expanduser())
+
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        pid = str(item.get("project_id") or "").strip()
+        root_str = str(item.get("root") or "").strip()
+        if not pid or not root_str:
+            continue
+        root_path = Path(root_str).expanduser()
+        aliases = tuple(
+            str(a).strip() for a in (item.get("aliases") or ()) if str(a).strip()
+        )
+        subpath_hint = tuple(
+            str(h).strip() for h in (item.get("git_subpath_hint") or ()) if str(h).strip()
+        )
+        specs.append(
+            ProjectSpec(
+                project_id=pid,
+                root=root_path,
+                github_repo=str(item.get("github_repo") or "").strip(),
+                aliases=aliases,
+                include_worktrees=bool(item.get("include_worktrees", True)),
+                git_subpath_hint=subpath_hint,
+                git_tracked_only=bool(item.get("git_tracked_only", False)),
+            )
+        )
+        if root_path.parent not in parents:
+            parents.append(root_path.parent)
+
+    return tuple(specs), tuple(parents)
+
+
+def load_configured_projects(
+    config_path: Optional[Path] = None,
+) -> tuple[ProjectSpec, ...]:
+    """Return configured local projects from ``~/.openjarvis/projects.json`` (or empty tuple)."""
+    specs, _ = _load_projects_config(config_path)
+    return specs
+
+
+CONFIRMED_PROJECTS, _ALLOWED_WORKTREE_PARENTS = _load_projects_config()
 
 # Survive importlib.reload() triggered by connectors_router._ensure_connectors_registered().
 _RUNTIME_STATE: dict[str, Any] = globals().get("_RUNTIME_STATE") or {

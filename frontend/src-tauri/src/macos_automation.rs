@@ -99,23 +99,33 @@ pub fn is_secret_path(path: &Path) -> bool {
     false
 }
 
-/// Read-only allow-listed directories for the 4 confirmed indexed project repos.
+/// Read-only allow-listed directories loaded from `~/.openjarvis/projects.json` and `ULTRON_READONLY_DIRS`.
 pub fn read_only_roots() -> Vec<PathBuf> {
     let home = PathBuf::from(super::home_dir());
-    let mut roots = vec![
-        PathBuf::from("/Volumes/Niel/Market Data Collection Engine."),
-        PathBuf::from("/Volumes/Niel/FInance Institution Projects/01-market-risk-engine"),
-        PathBuf::from("/Volumes/Niel/satcom-protocol-main"),
-        home.join("LUV---Flicker-"),
-    ];
-    let wt_root = home.join(".codex").join("worktrees");
-    if let Ok(entries) = std::fs::read_dir(&wt_root) {
-        for entry in entries.flatten() {
-            let p = entry.path();
-            for name in ["md_platform", "Market Data Collection Engine."] {
-                let cand = p.join(name);
-                if cand.is_dir() {
-                    roots.push(cand);
+    let mut roots: Vec<PathBuf> = Vec::new();
+    let cfg_path = std::env::var("ULTRON_PROJECTS_CONFIG")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".openjarvis").join("projects.json"));
+    if let Ok(raw) = std::fs::read_to_string(&cfg_path) {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+            let items = val
+                .get("projects")
+                .and_then(|v| v.as_array())
+                .or_else(|| val.as_array());
+            if let Some(arr) = items {
+                for item in arr {
+                    if let Some(r) = item.get("root").and_then(|v| v.as_str()) {
+                        let expanded = if let Some(rest) = r.strip_prefix("~/") {
+                            home.join(rest)
+                        } else {
+                            PathBuf::from(r)
+                        };
+                        if expanded.is_dir() {
+                            roots.push(expanded);
+                        }
+                    }
                 }
             }
         }

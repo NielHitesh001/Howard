@@ -37,8 +37,8 @@ _Method: security checklists — 02 Vulnerability Scanning, 09 Web Application S
 | A02 Cryptographic Failures | **OK** | No secrets at rest in source (post-scrub); redaction on egress. | §4 |
 | A03 Injection | **OK** | All `subprocess` calls use **list args, no `shell=True`**; numeric inputs integer-coerced. No SQL string-concat on user input (parameterized sqlite). | `assistant_tools.py`, `bugbounty.py` |
 | A04 Insecure Design | **OK** | Approval-gated side effects (email send, PC power, file move) require an explicit user "yes". | `ultron_brain._approved` |
-| A05 Security Misconfiguration | **INFO** | API docs (`/docs`, `/redoc`, `/openapi.json`) exposed; missing security headers. Low impact — server binds `127.0.0.1` only. | nuclei (§5) |
-| A06 Vulnerable Components | **OK** | `npm audit`: 0 vulnerabilities. Python: run `pip-audit` (not yet installed). | §5 |
+| A05 Security Misconfiguration | **OK (Hardened)** | `/docs`, `/redoc`, and `/openapi.json` are disabled by default (opt-in via `ULTRON_ENABLE_API_DOCS=1`); defensive HTTP security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`) added in `src/ultron/server/app.py`. Server binds `127.0.0.1` only. | `server/app.py` |
+| A06 Vulnerable Components | **Audited** | `npm audit`: 0 vulnerabilities. `pip-audit` run live (see §5: 3 packages flagged — `pillow`, `setuptools`, `transformers`; tracked for dependency bump). | §5 |
 | A07 Auth Failures | **OK (local)** | Localhost-only; no remote auth surface by default. Token/Origin checks on routes. | `auth_middleware.py` |
 | A08 Integrity Failures | **OK** | No `pickle`/`torch.load` on untrusted input (only eval **fixtures**). | `evals/datasets/*` |
 | A09 Logging Failures | **OK** | Action log present; secrets redacted from logs. | `ultron_safety` |
@@ -83,9 +83,10 @@ Pre-publish secret scan of every tracked file:
 ## 5. Scan outputs
 
 - **`npm audit`** (frontend, production deps): **0 vulnerabilities**.
-- **`pip-audit`** (1,700+ locked backend deps): 2 packages flagged.
-  - `setuptools 80.10.2` (PYSEC-2026-3447, GHSA-xmj3-9gf7-h52w): affects building sdists and installing malicious wheels. Build-time only; not reachable from the running app. Fix: bump to ≥ 84.1.0 once dependents drop `pkg_resources`.
-  - `diskcache 5.6.3` (PYSEC-2026-2447): pickle-based cache. Only exploitable by someone who can already write to the local cache directory. No upstream fix yet.
+- **`pip-audit`** (live audit run via `uv run --with pip-audit pip-audit --desc=off`): 3 packages flagged:
+  - `pillow 13.0.0` (`CVE-2026-137940`) — no upstream fix version listed yet.
+  - `setuptools 80.10.2` (`PYSEC-2026-3447`, `GHSA-xmj3-9gf7-h52w`, fixed in `>= 84.1.0`) — build-time only; not reachable from the running server.
+  - `transformers 5.17.0` (`CVE-2026-145808`, fixed in `5.25.0`) — optional ML dependency; bump when compatible with local audio/model extras.
 - **`bandit`** (medium+ severity, medium+ confidence): 0 findings in the Ultron assistant modules (`ultron_*`, `assistant_tools`, `pc_control`, `browser_control`, `desktop_control`, `bugbounty`, `ultron_voice`). The upstream framework hits are expected patterns: `exec` inside the sandboxed REPL and eval scorers, Hugging Face downloads without a pinned revision (research/eval code), and SQL built from fixed column lists.
 - **`nuclei`** vs `127.0.0.1:8000` / `:5173`: **0 critical/high/medium/low**, 12 informational (exposed `/docs`, `/redoc`, `/openapi.json`; missing security headers; tech fingerprinting).
 
@@ -93,8 +94,8 @@ Pre-publish secret scan of every tracked file:
 
 ## 6. Prioritized remediation
 
-1. **(Low)** Gate `/docs` `/redoc` off by default and add security headers (CSP, X-Frame-Options, X-Content-Type-Options).
-2. **(Low)** Bump `setuptools` when the dependency tree allows; watch `diskcache` for a fix.
+1. **(Done)** Gate `/docs`, `/redoc`, `/openapi.json` off by default (`ULTRON_ENABLE_API_DOCS=1` to re-enable) and add HTTP security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`) in `src/ultron/server/app.py`.
+2. **(Low)** Bump `transformers` (`>= 5.25.0`), `setuptools` (`>= 84.1.0`), and `pillow` (when fixed upstream).
 3. **(Low)** Add `pip-audit` + `npm audit` to CI.
 4. **(Nice-to-have)** Per-session rate limit on the API if you ever bind beyond localhost.
 

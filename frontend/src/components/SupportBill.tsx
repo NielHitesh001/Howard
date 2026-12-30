@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { X } from 'lucide-react';
 import type { Bill } from '../lib/supportStats';
 
-const REPO_URL = 'https://github.com/NielHitesh001/OpenUltron';
+const REPO_URL = 'https://github.com/NielHitesh001/Howard';
 export const WAYS = {
   upi: { sign: '₹', tips: ['51', '201', '501', '1,001'], cups: ['a chai', 'चाय', 'a coffee', 'কফি', 'चहा', 'காபி', 'ચા', 'టీ'], id: REPO_URL, idName: 'GitHub link', other: 'Switch to USD view' },
   usdt: { sign: '$', tips: ['3', '10', '25', '50'], cups: ['a coffee', 'un café', 'ein Kaffee', 'コーヒー', 'un caffè', '커피', 'кофе', '咖啡', 'قهوة'], id: REPO_URL, idName: 'GitHub link', other: 'Switch to INR view' },

@@ -9,7 +9,7 @@
 [![Local LLM](https://img.shields.io/badge/Ollama-Plug--In%20Models-blue)](#plug-in-local-models-hot-swappable)
 [![Maintainer](https://img.shields.io/badge/maintained%20by-Niel%20Hitesh-red)](https://github.com/NielHitesh001/Howard)
 
-**[macOS Compatibility](#macos-only-compatibility)** · **[Quick Start](#macos-quick-start)** · **[Architecture](#architecture)** · **[Voice & Latency](#voice-pipeline--latency)** · **[Plug-In Models](#plug-in-local-models-hot-swappable)** · **[macOS Automation](#native-macos-automation--safety)** · **[Project Awareness](#read-only-project-awareness)** · **[API Reference](#key-local-endpoints)**
+**[macOS Compatibility](#macos-only-compatibility)** · **[Quick Start](#macos-quick-start)** · **[Privacy & Data Flows](#privacy--data-flows)** · **[Plug-In Models](#plug-in-local-models-hot-swappable)** · **[macOS Automation](#native-macos-automation--safety)** · **[Bug-Bounty Guardrails](#bug-bounty-tooling--authorized-use)** · **[Troubleshooting](#macos-troubleshooting--known-limitations)** · **[Contributing](#contributing)**
 
 </div>
 
@@ -95,13 +95,15 @@ ollama pull qwen3.5:4b
 
 ### 3. Quick Startup & Force-Shutdown Commands (`Dev` / `Anand`)
 
-Link the included lifecycle scripts into `~/.local/bin` (ensure `~/.local/bin` is in your `$PATH`):
+`scripts/dev-start.sh` resolves the cloned repository path dynamically via `realpath` (or `HOWARD_DIR=/path/to/Howard`), so it works from any directory without hardcoded paths. Link the lifecycle scripts into `~/.local/bin` (ensure `~/.local/bin` is in your `$PATH`):
 
 ```bash
 chmod +x scripts/dev-start.sh scripts/anand-shutdown.sh
 ln -sf "$(pwd)/scripts/dev-start.sh" "$HOME/.local/bin/Dev"
 ln -sf "$(pwd)/scripts/anand-shutdown.sh" "$HOME/.local/bin/Anand"
 ```
+
+> **Note on state directory:** Runtime logs, PIDs, `desktop.json`, and local history live under `~/.openjarvis/` (retained for backward compatibility with the upstream OpenJarvis core).
 
 | Command | Action |
 |---|---|
@@ -205,12 +207,58 @@ cd frontend/src-tauri && cargo test --lib
 
 ---
 
-## Privacy & Security
+## Privacy & Data Flows
 
-- All local services bind to `127.0.0.1` only; upstream telemetry is disabled.
-- Wake-word detection, Faster-Whisper STT, WeSpeaker Voice ID, Kokoro TTS, and local Ollama inference stay completely on-device.
-- API keys, OTPs, and card numbers are redacted from tool outputs before leaving the machine.
-- Full security assessment: [SECURITY-ASSESSMENT.md](SECURITY-ASSESSMENT.md).
+Howard is **local-first**, not strictly offline by default when OmniRoute or browser speech recognition is enabled. The table below documents **every feature that can send data off your Mac** and how to keep it 100% on-device:
+
+| Feature / Path | Default Behavior | What Leaves Your Mac | How to Keep 100% On-Device |
+|---|---|---|---|
+| **Chat / Brain (`Hybrid` mode)** | Uses OmniRoute (`ultron-free`) when running, with local Ollama fallback | Chat prompts + secret-redacted tool results sent to the configured cloud provider | Switch HUD **Settings → Brain → Local only** (or pass `local_only: true`), or do not run OmniRoute — all inference stays on local Ollama (`127.0.0.1:11434`). |
+| **Speech Recognition (STT)** | Browser `SpeechRecognition` (`Instant`) | Microphone audio sent to the browser vendor (Google/Apple/Microsoft) | Switch HUD **Settings → Speech recognition → Private (local Whisper)** (`faster-whisper` runs 100% locally). |
+| **Text-to-Speech (TTS)** | **Kokoro** (preloaded local neural TTS) | **Nothing** (100% on-device) | Default is already local. Note: selecting the optional **Ultron (deep, metallic)** voice uses Microsoft Edge-TTS, which sends reply text to Microsoft. |
+| **Wake Word & Voice ID** | Local wake-word + WeSpeaker ResNet34 | **Nothing** (100% on-device) | Always local. |
+| **Vision Mode** | Off until toggled | When enabled, sends a single captured frame per question to the active vision model | Use a local Ollama vision model in **Local only** mode. |
+| **Web Search / Weather / GitHub Signals** | Only when invoked or configured | Search query (DuckDuckGo / optional you.com), geocode/weather query, or read-only GitHub REST API calls (if token configured) | Disable web/connector tools in the HUD Tools menu (`/`). |
+| **Telemetry & Update Pings** | Disabled | **Nothing** (PostHog, Supabase leaderboard, and update pings are removed/disabled) | Always off. |
+
+Additional privacy & server hardening controls:
+- All local services bind to `127.0.0.1` only.
+- `/docs`, `/redoc`, and `/openapi.json` are disabled by default (set `ULTRON_ENABLE_API_DOCS=1` only during local API debugging), and defensive HTTP security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`) are applied on every response.
+- API keys, OTPs, and card numbers are redacted from tool outputs (`ultron_safety.redact()`) before reaching any model.
+- Full security assessment and vulnerability policy: [SECURITY-ASSESSMENT.md](SECURITY-ASSESSMENT.md) and [SECURITY.md](SECURITY.md).
+
+---
+
+## Bug-Bounty Tooling & Authorized Use
+
+Howard includes optional security-research helpers (`src/ultron/server/bugbounty.py`) designed strictly for **authorized security testing and bug-bounty programs**:
+
+- **Authorized targets only:** You must only run these tools against assets you own or targets explicitly covered by a written bug-bounty policy or engagement scope. Unauthorized scanning is prohibited.
+- **Built-in guardrails:**
+  - **Scope leash:** Out-of-scope domains/hosts are refused before execution.
+  - **Confirmation gates:** Active or deep scans require explicit user confirmation before running.
+  - **No `shell=True`:** All subprocess calls use typed argument lists and redacted action logging (`/v1/ultron/actions`).
+
+---
+
+## macOS Troubleshooting & Known Limitations
+
+### macOS TCC Permissions
+- **Pilot Mode / clicking or typing fails:** Open **System Settings → Privacy & Security → Accessibility** and enable your terminal app (or `Ultron.app`). If macOS still denies control after a rebuild, toggle the entry off and back on.
+- **Vision Mode / OCR sees a blank screen:** Grant **Screen Recording** permission in **System Settings → Privacy & Security → Screen Recording**, then restart the terminal or app.
+- **Mail / Calendar / Notes / Reminders errors:** Grant **Automation** permissions in **System Settings → Privacy & Security → Automation** when prompted.
+- **Check permission status:** Run the `macos_permissions` tool or inspect the deep links it returns to jump directly to the relevant System Settings pane.
+
+### Known Limitations
+- **macOS only:** Windows, Linux, and mobile/Android companion features have been removed.
+- **Local tool-call latency:** Multi-round tool calls on small local models (`qwen3.5:4b`) take ~2 s for structured direct-formatted tools and longer for open-ended multi-step synthesis; larger plug-in models (`7B`/`9B`/`14B`) trade speed for deeper reasoning.
+- **Python dependency advisories:** `pip-audit` currently flags `pillow 13.0.0`, `setuptools 80.10.2` (build-time only), and `transformers 5.17.0` (tracked in [SECURITY-ASSESSMENT.md](SECURITY-ASSESSMENT.md)).
+
+---
+
+## Contributing
+
+Contributions focused on macOS reliability, voice latency, security hardening, and documentation are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, pre-commit hooks, and PR guidelines, and [SECURITY.md](SECURITY.md) for private vulnerability reporting.
 
 ---
 

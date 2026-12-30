@@ -26,9 +26,10 @@ describe('Pro license', () => {
     expect(await checkKey(key, Date.parse('2027-01-20'), pub)).toBeNull(); // lapsed
   });
 
-  it('reads a real issued key with the shipped public key', async () => {
-    const key = 'PRO1.eyJ3aG8iOiJmaXh0dXJlIiwiZXhwIjoiMjAyNy0wMS0xNSJ9.3Nm-Kxc07jDGp71GecUnoT_zN-Jk6TdtqP8t8-tIe0sXYP9UR-DLTgntJ5m9c7NcH9FyRQm4h7aKOXI3fPbZAA';
-    expect(await checkKey(key, now)).toEqual({ who: 'fixture', exp: '2027-01-15' });
+  it('rejects any key when no default public key is configured', async () => {
+    const { issue } = await issuer();
+    const key = await issue('2027-01-15');
+    expect(await checkKey(key, now)).toBeNull();
   });
 
   it('rejects edited, foreign and junk keys', async () => {

@@ -32,7 +32,7 @@ import type { ErrorReportInput } from '../lib/errorReport';
  * neural orb (WebGL, lib/neuralOrb.ts), with the classic canvas web as fallback.
  */
 
-const REPO = 'github.com/NielHitesh001/OpenUltron';
+const REPO = 'github.com/NielHitesh001/Howard';
 const CREATOR_HANDLE = 'NielHitesh001';
 
 type Phase = 'idle' | 'listening' | 'thinking' | 'speaking';

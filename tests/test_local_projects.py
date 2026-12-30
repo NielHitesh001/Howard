@@ -59,9 +59,23 @@ def test_deferred_projects_rejected_and_volume_root_forced_git_tracked():
             _validate_project_spec(ProjectSpec(project_id=bad, root=Path(f"/tmp/{bad}")))
 
     vol_spec = _validate_project_spec(
-        ProjectSpec(project_id="vol-test", root=Path("/Volumes/Niel"))
+        ProjectSpec(project_id="vol-test", root=Path("/Volumes/ExternalDisk"))
     )
     assert vol_spec.git_tracked_only is True
+
+
+def test_load_configured_projects_missing_file_returns_empty(tmp_path: Path):
+    missing = tmp_path / "does_not_exist.json"
+    assert local_projects.load_configured_projects(missing) == ()
+
+    cfg = tmp_path / "projects.json"
+    cfg.write_text(
+        '{"projects": [{"project_id": "demo", "root": "' + str(tmp_path / "demo") + '"}]}',
+        encoding="utf-8",
+    )
+    loaded = local_projects.load_configured_projects(cfg)
+    assert len(loaded) == 1
+    assert loaded[0].project_id == "demo"
 
 
 def test_github_readonly_token_scope_guard():
@@ -215,14 +229,6 @@ def test_macos_bridge_read_only_roots_allow_read_and_block_write(tmp_path: Path,
 def test_detect_and_fresh_prefetch_skips_web_search(tmp_path: Path, monkeypatch):
     from ultron.server import ultron_brain
 
-    assert detect_project_query("What's the current state of the risk engine's wiring to md_platform?") == (
-        True,
-        ["md_platform", "market-risk-engine"],
-    )
-    assert detect_project_query("open Safari") == (False, [])
-    assert detect_project_query("what's the weather in Mumbai?") == (False, [])
-    assert detect_project_query("check my reminders") == (False, [])
-
     db_path = tmp_path / "fresh.db"
     proj_a = tmp_path / "md_platform"
     proj_b = tmp_path / "01-market-risk-engine"
@@ -233,9 +239,29 @@ def test_detect_and_fresh_prefetch_skips_web_search(tmp_path: Path, monkeypatch)
         "Standalone yfinance extractor; does not import md_platform.\n", encoding="utf-8"
     )
     specs = (
-        ProjectSpec(project_id="md_platform", root=proj_a, include_worktrees=False),
-        ProjectSpec(project_id="market-risk-engine", root=proj_b, include_worktrees=False),
+        ProjectSpec(
+            project_id="md_platform",
+            root=proj_a,
+            aliases=("md_platform", "md platform"),
+            include_worktrees=False,
+        ),
+        ProjectSpec(
+            project_id="market-risk-engine",
+            root=proj_b,
+            aliases=("market-risk-engine", "risk engine"),
+            include_worktrees=False,
+        ),
     )
+    monkeypatch.setattr(local_projects, "CONFIRMED_PROJECTS", specs)
+
+    assert detect_project_query("What's the current state of the risk engine's wiring to md_platform?") == (
+        True,
+        ["md_platform", "market-risk-engine"],
+    )
+    assert detect_project_query("open Safari") == (False, [])
+    assert detect_project_query("what's the weather in Mumbai?") == (False, [])
+    assert detect_project_query("check my reminders") == (False, [])
+
     with KnowledgeStore(db_path=db_path) as store:
         conn = LocalProjectsConnector(
             projects=specs, state_path=None, fetch_github=False, store_for_prune=store

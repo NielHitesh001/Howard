@@ -1,8 +1,6 @@
-// Pro license: an Ed25519-signed {who, exp}, checked offline with WebCrypto.
-// No account, no server, no tracking. Keys come from the maintainer's private issuer.
-// ponytail: a determined user can patch this check out; the paid part is the signed app
-// and updates. Upgrade path: server-side checks only if piracy actually costs sales.
-export const PUBLIC_KEY = 'y1PjSghMKC3V85DaSyxJzZh9HtnJIr9Ys90aUonLBbo';
+// Supporter key verification (disabled by default — upstream public key removed).
+// Set PUBLIC_KEY to your own Ed25519 public key if you ever issue offline keys.
+export const PUBLIC_KEY = '';
 const STORE = 'ultron.license';
 const GRACE_MS = 3 * 864e5; // a few days to renew after the month ends
 
@@ -12,6 +10,7 @@ const bytes = (s: string) =>
   Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
 
 export async function checkKey(key: string, now = Date.now(), pub = PUBLIC_KEY): Promise<License | null> {
+  if (!pub) return null;
   const [tag, body, sig] = key.trim().split('.');
   if (tag !== 'PRO1' || !body || !sig) return null;
   try {
@@ -27,10 +26,12 @@ export async function checkKey(key: string, now = Date.now(), pub = PUBLIC_KEY):
 
 /** Ed25519 in WebCrypto needs Chrome/WebView 137+ (May 2025). */
 export const keysSupported = () =>
-  crypto.subtle.importKey('raw', bytes(PUBLIC_KEY), { name: 'Ed25519' }, false, ['verify']).then(
-    () => true,
-    () => false,
-  );
+  PUBLIC_KEY
+    ? crypto.subtle.importKey('raw', bytes(PUBLIC_KEY), { name: 'Ed25519' }, false, ['verify']).then(
+        () => true,
+        () => false,
+      )
+    : Promise.resolve(false);
 
 export const savedKey = () => localStorage.getItem(STORE) ?? '';
 export const saveKey = (key: string) => localStorage.setItem(STORE, key.trim());

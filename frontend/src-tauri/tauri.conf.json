@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Ultron",
+  "productName": "Howard",
   "version": "1.0.1",
   "identifier": "com.ultron.desktop",
   "build": {
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "Ultron",
+        "title": "Howard (Open Ultron)",
         "width": 1280,
         "height": 800,
         "minWidth": 900,
@@ -40,8 +40,8 @@
       "icons/icon.png"
     ],
     "category": "Utility",
-    "shortDescription": "On-device AI assistant with energy monitoring and trace debugging",
-    "longDescription": "Ultron Desktop wraps the Ultron research framework in a native desktop application with real-time energy monitoring, trace debugging, learning curve visualization, and memory browsing.",
+    "shortDescription": "Local-first macOS AI voice assistant and desktop automation bridge",
+    "longDescription": "Howard (Open Ultron) is a local-first macOS AI voice assistant, native desktop automation bridge, and read-only multi-project engineering companion maintained by Niel Hitesh.",
     "macOS": {
       "entitlements": "Entitlements.plist",
       "minimumSystemVersion": "10.15",
@@ -58,9 +58,9 @@
   "plugins": {
     "updater": {
       "active": false,
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDFFNzUzMzhEOEY2MjNEMDMKUldRRFBXS1BqVE4xSG8vK0lkUWN4WnZQYVIrbmc4RmpoOGlJWTBLTE15RlIya3JvQisvdUR3a0QK",
+      "pubkey": "",
       "endpoints": [
-        "https://github.com/NielHitesh001/OpenUltron/releases/download/desktop-latest/latest.json"
+        "https://github.com/NielHitesh001/Howard/releases/download/desktop-latest/latest.json"
       ]
     },
     "deep-link": {

@@ -17,7 +17,7 @@ import {
 import { isTauri, checkHealth } from '../lib/api';
 
 // No installers yet: the README's steps are the way in (#226).
-const INSTALL_URL = 'https://github.com/NielHitesh001/OpenUltron#get-it';
+const INSTALL_URL = 'https://github.com/NielHitesh001/Howard#get-it';
 
 type DeployContext = 'hosted' | 'desktop' | 'selfhosted';
 
@@ -317,7 +317,7 @@ function SelfHostedView() {
           <p className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
             Clone and install (Python 3.10+ required):
           </p>
-          <CodeBlock code={"git clone https://github.com/NielHitesh001/OpenUltron.git\ncd OpenUltron\nuv sync"} />
+          <CodeBlock code={"git clone https://github.com/NielHitesh001/Howard.git\ncd OpenUltron\nuv sync"} />
           <p className="text-xs mt-1" style={{ color: 'var(--color-text-secondary)' }}>
             Then get started:
           </p>
@@ -328,7 +328,7 @@ function SelfHostedView() {
           <p className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
             Launch the API server to get the full UI in your browser:
           </p>
-          <CodeBlock code={"git clone https://github.com/NielHitesh001/OpenUltron.git\ncd OpenUltron\nuv sync --extra desktop\nultron serve --port 8000"} />
+          <CodeBlock code={"git clone https://github.com/NielHitesh001/Howard.git\ncd OpenUltron\nuv sync --extra desktop\nultron serve --port 8000"} />
           <p className="text-xs" style={{ color: 'var(--color-text-tertiary)' }}>
             The chat, dashboard, energy profiling, and cost comparison all run
             locally on your machine.
@@ -339,7 +339,7 @@ function SelfHostedView() {
           <p className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
             Deploy with Docker Compose for a zero-setup hosted instance:
           </p>
-          <CodeBlock code={"git clone https://github.com/NielHitesh001/OpenUltron.git\ncd OpenUltron\ndocker compose -f deploy/docker/docker-compose.yml up -d"} />
+          <CodeBlock code={"git clone https://github.com/NielHitesh001/Howard.git\ncd OpenUltron\ndocker compose -f deploy/docker/docker-compose.yml up -d"} />
           <p className="text-xs" style={{ color: 'var(--color-text-tertiary)' }}>
             This starts both the API server and Ollama. The web UI is bundled and
             served automatically at port 8000.

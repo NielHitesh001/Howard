@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-PROJECT_DIR="/Users/nielhitesh/.gemini/antigravity/scratch/OpenUltron"
+SCRIPT_PATH="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "${BASH_SOURCE[0]}")"
+PROJECT_DIR="${HOWARD_DIR:-$(cd "$(dirname "$SCRIPT_PATH")/.." && pwd)}"
 STATE_DIR="$HOME/.openjarvis"
 OLLAMA_PORT=11434
 BACKEND_PORT=8000

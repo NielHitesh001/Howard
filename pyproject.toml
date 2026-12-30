@@ -232,9 +232,9 @@ ultron = "ultron.cli:main"
 openjarvis-eval = "ultron.evals.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/NielHitesh001/OpenUltron"
-Repository = "https://github.com/NielHitesh001/OpenUltron"
-Issues = "https://github.com/NielHitesh001/OpenUltron/issues"
+Homepage = "https://github.com/NielHitesh001/Howard"
+Repository = "https://github.com/NielHitesh001/Howard"
+Issues = "https://github.com/NielHitesh001/Howard/issues"
 
 # Version is derived from git tags by hatch-vcs (see #526). For source/editable
 # checkouts this yields the true `git describe` version (e.g. 1.0.3.dev109+g<sha>)

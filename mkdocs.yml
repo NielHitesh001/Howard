@@ -2,8 +2,8 @@ site_name: Ultron
 site_url: https://NielHitesh001.github.io/OpenUltron/
 site_description: Personal AI, On Personal Devices
 site_author: Ultron Contributors
-repo_url: https://github.com/NielHitesh001/OpenUltron
-repo_name: NielHitesh001/OpenUltron
+repo_url: https://github.com/NielHitesh001/Howard
+repo_name: NielHitesh001/Howard
 edit_uri: edit/main/docs/
 
 copyright: Copyright &copy; 2026 Ultron Contributors
@@ -139,7 +139,7 @@ extra:
     index_name: ""   # e.g. "openjarvis"
   social:
     - icon: fontawesome/brands/github
-      link: https://github.com/NielHitesh001/OpenUltron
+      link: https://github.com/NielHitesh001/Howard
 
 nav:
   - Home: index.md

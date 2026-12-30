@@ -1,46 +1,46 @@
-# Security policy
+# Security Policy
 
-Ultron can hear you, see your screen and act on your PC and phone, so security reports are very welcome.
+Howard (Open Ultron) can hear you, see your screen, and automate actions on your Mac, so security reports are very welcome.
 
-## Reporting a vulnerability
+## Reporting a Vulnerability
 
-**Please do not open a public issue, pull request or discussion for a security problem.**
+**Please do not open a public issue, pull request, or discussion for a security problem.**
 
-Report it privately: go to the [Security tab](https://github.com/NielHitesh001/OpenUltron/security) and choose **Report a vulnerability**. Only the maintainers can see the report.
+Report it privately via the [Security tab](https://github.com/NielHitesh001/Howard/security) and choose **Report a vulnerability**. Only the maintainers can see the report.
 
 Please include:
 
-- what an attacker can do, and what they need first (on the same machine, on the same network, a web page you visit, text Ultron reads);
-- the steps to reproduce it, or a small proof of concept;
-- the version or commit, your operating system, and whether it is the PC or the Android app;
+- what an attacker can do and what preconditions they need (same machine, same network, a visited web page, or untrusted text Ultron reads);
+- steps to reproduce or a minimal proof of concept;
+- the commit hash and your macOS version (e.g., macOS 15.x Apple Silicon / Intel);
 - a suggested fix, if you have one.
 
-Remove API keys, tokens and personal data from logs and screenshots before you attach them.
+Remove API keys, tokens, and personal data from logs and screenshots before attaching them.
 
-## What happens next
+## What Happens Next
 
-This is a community project, so there is no guaranteed response time. A maintainer will confirm the report, work on a fix in private where possible, and publish an advisory once users can update. Please keep the details private until then. You will be credited unless you ask not to be.
+This is an open-source project maintained by Niel Hitesh, so there is no guaranteed SLA. Reports will be triaged privately where possible and disclosed once a fix is available. Please keep details private until then.
 
-## Supported versions
+## Supported Versions
 
-Fixes go into `main` and the next release. Older releases and test builds are not patched separately: please update.
+Fixes land on `main` (macOS-only). Older releases and historical non-macOS builds are not patched separately.
 
-## In scope
+## In Scope
 
-- The local server and the HUD, including anything a web page or another device can reach.
-- The link between the phone and the PC.
-- Actions taken without the confirmation they should ask for, including through text that Ultron reads (prompt injection).
-- API keys, voice data, screen or camera images and memory leaving the device, or being readable by someone who should not.
-- The installers, the Android app and the published release files.
+- The local FastAPI server (`127.0.0.1:8000`) and HUD (`127.0.0.1:5173`), including CSRF/Origin/DNS-rebinding protections.
+- Actions executed without required confirmation gates, including via prompt injection in web, email, or file content.
+- Sandbox escapes from allowed read-write directories or write attempts into read-only indexed project roots.
+- API keys, voice data, screen/camera frames, or local memory leaking off-device unexpectedly.
+- Native macOS Tauri app (`frontend/src-tauri/`) and installer/lifecycle scripts.
 
-## Out of scope
+## Out of Scope
 
-- Attacks that need an attacker who already controls your user account or your unlocked device.
-- Problems in a third-party AI provider or service itself.
-- Scanner output with no working way to exploit it.
+- Attacks requiring an attacker who already controls your macOS user account or unlocked session.
+- Vulnerabilities in third-party AI providers or external services themselves.
+- Automated scanner output without a demonstrated exploit path.
 
-## Testing safely
+## Testing Safely
 
-Test only on your own devices, accounts and keys.
+Test only on your own devices, accounts, and keys, or targets for which you have explicit written authorization.
 
-For what data leaves your machine, see [Privacy](README.md#privacy) and the [security assessment](SECURITY-ASSESSMENT.md).
+For a full breakdown of what data can leave your Mac, see [Privacy & Data Flows](README.md#privacy--data-flows) and [SECURITY-ASSESSMENT.md](SECURITY-ASSESSMENT.md).

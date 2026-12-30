@@ -8,75 +8,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-### Added
+### Changed — Howard (macOS-Only Edition)
 
-**Ultron on an iPhone, or any phone's browser.** The PC now serves a web app for the
-phone: talk, type and show it your camera, and the PC answers. In Settings, **Phone**,
-press **Pair my phone** and open the web app's code with the phone's camera. Only the
-app's files load without the pairing key, and the key opens only Ultron's own routes.
-See the [phone web app guide](docs/user-guide/phone.md).
-
-**Faster voice.** Hands-free with the local ears writes your sentence down while you
-pause, and answers as soon as it reads as finished instead of always waiting the full
-pause. The first words are spoken sooner.
-
-**Fixed:** short questions ("what time is it?") were ignored with the local ears.
-
-**Fixed:** on phones with an older Android System WebView (before 116), every AI key failed
-with "AbortSignal.any is not a function".
-
-**Fixed:** quitting the desktop app left its server running, so the next launch attached
-to the old one.
-
-**Morning brief on the phone.** Say "morning brief" for the day, the weather and three
-headlines, without an AI key or a PC. It can also be a step in a routine.
-
-**Teach Ultron a task (Android).** Say "let me teach you to ...", do it once in any app,
-and Ultron repeats the same steps whenever you ask, without an AI. It stops when a button
-isn't there any more, asks before sending, buying or deleting, and never learns passwords.
-
-**Accessibility: ADHD mode.** Settings, then **Accessibility**. Ultron answers with
-the next step first, in a few short sentences, one step at a time. Off by default.
-The switch is kept on the PC, so it also applies to the desktop voice and Telegram.
-
-**Vision mode.** Press **Vision mode** (under the core or the eye in the top bar) or
-say "Ultron, vision mode", and your webcam fills the HUD. Show Ultron anything and
-ask: calories in your food, whether the chicken is cooked, how your makeup looks,
-what a product is and where it is cheapest. Each question sends one frame (never a
-video, never saved) to NVIDIA's free Nemotron VL model, with OpenRouter and your
-local model as backups, and the brain answers with its usual tools. When Ultron
-starts driving the PC (browser, apps, clicks), the camera shrinks to a small
-draggable window that stays on top, like a Teams call. Hand, face and body tracking
-(Google MediaPipe) is drawn over the video and runs on your PC in a sandboxed frame;
-hold up an open palm to make Ultron stop talking. "Exit vision mode" turns the
-camera off.
-
-**Android app** (`android/`). The Ultron HUD on your phone, on its own or linked to
-your PC by QR code. Orb and humanoid looks, voice, and a camera mode with the back
-camera, the front one or both at once. Without the PC it answers with free NVIDIA,
-OpenRouter and Google keys, or offline with Google's Gemma on the phone. Claude and
-OpenAI keys work too, but only after you switch one on and accept that it costs money.
-Test APKs are on the [releases page](https://github.com/NielHitesh001/OpenUltron/releases).
-Up to 1.0.4 it also gained Pilot (taps, scrolls and types in your apps, and asks
-before it posts, sends, buys or deletes), instant commands that need no AI key,
-and weather, news, web search and memory without the PC.
-1.0.6 adds updates from inside the app, a Settings menu with a page per topic, a
-default look of your choice, answers in the language you speak, and a quicker Pilot.
-
-**Routines on the phone.** "When I say movie time, volume 40 and open Netflix", then
-just "movie time". Also "when I get home, …", which waits for "I'm home". Made of
-instant commands, so they need no AI key, internet or new permission.
-
-**Phone pairing on the PC** (`src/ultron/phone_link.py`). Settings → Phone →
-**Pair my phone** makes a pairing key in `~/.openjarvis/phone.key`. Requests
-from off the PC are refused on every route unless they carry it, including ones
-relayed by `tailscale serve`. Pairing and unpairing work only on the PC itself.
-**Unpair all phones** locks every phone out at once.
-
-**Shared chat history** (`GET`/`POST /v1/ultron/history`). The PC and the phone
-both append each exchange to `~/.openjarvis/ultron_history.jsonl`, and the HUD
-opens where you left off. Each line has an id, so a retried upload is stored
-once.
+- **macOS-only focus:** Removed Windows, Linux, Android, and mobile phone-linking features (`android/`, `deploy/windows/`, `Start Ultron.cmd`, `ocr.ps1`, `phone_link.py`, `/v1/ultron/phone*`, and phone HUD components) to keep the codebase focused and maintainable for macOS.
+- **Canonical naming & links:** Standardized repository links on `https://github.com/NielHitesh001/Howard`.
+- **Preloaded Kokoro TTS default:** Kokoro neural TTS now preloads at server startup for sub-second first spoken responses on-device, with the Ultron metallic voice retained as an optional engine.
+- **Adaptive VAD & voice telemetry:** Rolling noise-floor endpointing with onset/sustain hysteresis, full HUD-to-backend voice settings sync, and per-stage latency telemetry (`/v1/ultron/voice-telemetry`).
+- **Plug-in local models:** Hot-swap between any installed Ollama chat models (`qwen3.5:4b` default, `7B`, `9B`, `14B`, etc.) from HUD Settings, voice commands, or `/v1/ultron/local-models` with zero restart.
+- **Read-only multi-project awareness:** Background `LocalProjectsConnector` indexing into `KnowledgeStore` (SQLite FTS5) with `.git/HEAD` watching, cross-worktree delta deduplication, and read-only sandbox enforcement.
+- **Security hardening:** Gated `/docs`, `/redoc`, and `/openapi.json` off by default (opt-in via `ULTRON_ENABLE_API_DOCS=1`) and added defensive HTTP security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`).
+- **Lifecycle CLI:** Added parameterized `scripts/dev-start.sh` (`Dev`) and `scripts/anand-shutdown.sh` (`Anand`) commands.
 
 ### Fixed
 

@@ -163,18 +163,13 @@ def _is_secret_path(path: Path) -> bool:
 
 
 def read_only_roots() -> list[Path]:
-    """Read-only allow-listed roots for the 4 confirmed indexed project repos."""
+    """Read-only allow-listed roots loaded from ``~/.openjarvis/projects.json`` and ``ULTRON_READONLY_DIRS``."""
     try:
         from ultron.connectors.local_projects import confirmed_read_only_roots
 
         return confirmed_read_only_roots()
     except Exception:
-        fallback = [
-            Path("/Volumes/Niel/Market Data Collection Engine."),
-            Path("/Volumes/Niel/FInance Institution Projects/01-market-risk-engine"),
-            Path("/Volumes/Niel/satcom-protocol-main"),
-            _HOME / "LUV---Flicker-",
-        ]
+        fallback: list[Path] = []
         extra = os.environ.get("ULTRON_READONLY_DIRS", "").strip()
         if extra:
             for item in extra.split(":"):
