@@ -1,29 +1,38 @@
 <div align="center">
 
-<img src="assets/ultron-banner.png" alt="Howard / Open Ultron neural orb banner" width="820">
-
 # Howard (Open Ultron)
 
-### Local-first, macOS-native AI voice assistant, desktop automation bridge, and multi-project engineering companion.
+### Local-first, macOS-only AI voice assistant, native desktop automation bridge, and multi-project engineering companion.
 
 [![License](https://img.shields.io/badge/license-Apache%202.0-green)](LICENSE)
-[![Platform](https://img.shields.io/badge/macOS-Apple%20Silicon%20%7C%20Intel-black)](#macos-quick-start)
+[![Platform](https://img.shields.io/badge/macOS%20Only-Apple%20Silicon%20%7C%20Intel-black)](#macos-only-compatibility)
 [![Local LLM](https://img.shields.io/badge/Ollama-Plug--In%20Models-blue)](#plug-in-local-models-hot-swappable)
 [![Maintainer](https://img.shields.io/badge/maintained%20by-Niel%20Hitesh-red)](https://github.com/NielHitesh001/Howard)
 
-**[Quick Start](#macos-quick-start)** · **[Architecture](#architecture)** · **[Voice & Latency](#voice-pipeline--latency)** · **[Plug-In Models](#plug-in-local-models-hot-swappable)** · **[macOS Automation](#native-macos-automation--safety)** · **[Project Awareness](#read-only-project-awareness)** · **[API Reference](#key-local-endpoints)**
+**[macOS Compatibility](#macos-only-compatibility)** · **[Quick Start](#macos-quick-start)** · **[Architecture](#architecture)** · **[Voice & Latency](#voice-pipeline--latency)** · **[Plug-In Models](#plug-in-local-models-hot-swappable)** · **[macOS Automation](#native-macos-automation--safety)** · **[Project Awareness](#read-only-project-awareness)** · **[API Reference](#key-local-endpoints)**
 
 </div>
+
+---
+
+## macOS-Only Compatibility
+
+> **Important:** **Howard (Open Ultron) is built exclusively for macOS.** Windows, Linux, Android, and mobile companion features have been intentionally removed.
+
+- **Supported OS:** macOS 13 (Ventura) or newer (macOS 14 Sonoma / macOS 15 Sequoia recommended).
+- **Architecture:** Apple Silicon (`arm64` — M1/M2/M3/M4/M5 with Metal GPU acceleration recommended); Intel Macs (`x86_64`) are also supported.
+- **Native Frameworks Used:** AppKit (`NSWorkspace`), CoreGraphics (`CGEvent`), Accessibility (`AXUIElement`), Apple `Vision.framework` OCR, CoreAudio, and AppleScript/JXA (`Mail`, `Calendar`, `Notes`, `Reminders`).
+- **Required macOS Permissions (System Settings → Privacy & Security):**
+  1. **Microphone** — for live voice input (browser SpeechRecognition and local `faster-whisper`).
+  2. **Accessibility** — for Pilot Mode, window focus/management, and keyboard/mouse automation.
+  3. **Screen Recording** — for Vision Mode screen capture and Apple Vision OCR.
+  4. **Automation** — for controlling `Mail.app`, `Calendar.app`, `Notes.app`, and `Reminders.app`.
 
 ---
 
 ## Overview
 
 **Howard (Open Ultron)** is a private, local-first voice and desktop AI assistant built natively for **macOS**. It combines a real-time holographic web/Tauri HUD, preloaded local neural TTS, adaptive speech endpointing, native macOS Accessibility/AppleScript automation, read-only multi-repository awareness, and hot-swappable local Ollama models — all running on `127.0.0.1` with zero subscription fees.
-
-<div align="center">
-<img src="assets/ultron-looks.png" alt="Holographic Neural Orb and locally vendored Sentinel Humanoid HUD" width="820">
-</div>
 
 ---
 
