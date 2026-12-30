@@ -17,7 +17,9 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -32,9 +34,13 @@ PLANNER = os.environ.get("ULTRON_DEV_PLANNER", "nvidia/moonshotai/kimi-k3.1-pro"
 CODER = os.environ.get("ULTRON_DEV_CODER", "nvidia/minimaxai/minimax-m3.1-flash")
 OMNIROUTE = os.environ.get("ULTRON_DEV_GATEWAY", "http://127.0.0.1:20128")
 # The real binary, not the npm .cmd shim: a request passed through cmd.exe could inject.
-CLAUDE = os.environ.get("ULTRON_DEV_CLAUDE") or str(
-    Path(os.environ.get("APPDATA", ""))
-    / "npm/node_modules/@anthropic-ai/claude-code/bin/claude.exe"
+CLAUDE = (
+    os.environ.get("ULTRON_DEV_CLAUDE")
+    or shutil.which("claude")
+    or str(
+        Path(os.environ.get("APPDATA", ""))
+        / "npm/node_modules/@anthropic-ai/claude-code/bin/claude.exe"
+    )
 )
 # The agent may never change its own rules, the checks, CI, licences or lockfiles.
 PROTECTED = re.compile(
@@ -139,10 +145,23 @@ def _git(*args: str, cwd: Path = REPO) -> str:
 
 def _kill(proc: subprocess.Popen) -> None:
     """End the agent and everything it started (a test run it left behind, say)."""
-    if proc.poll() is None:
+    if proc.poll() is not None:
+        return
+    if sys.platform == "win32":
         subprocess.run(
             ["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True
         )
+        return
+    import psutil
+
+    from ultron.core.utils import terminate_process
+
+    try:
+        for child in psutil.Process(proc.pid).children(recursive=True):
+            terminate_process(child.pid)
+    except psutil.Error:
+        pass
+    terminate_process(proc.pid)
 
 
 def _claude(

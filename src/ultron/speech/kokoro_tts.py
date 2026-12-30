@@ -345,6 +345,15 @@ class KokoroTTSBackend(TTSBackend):
             "jm_kumo",
         ]
 
+    def warmup(self, voice_id: str = "bm_george") -> None:
+        """Preload KModel, G2P pipeline, voice tensor, and MPS/CPU compute kernels."""
+        vid = voice_id or _DEFAULT_VOICE_ID
+        lang_code = self._lang_for_voice(vid)
+        with self._pipeline_lock:
+            pipeline = self._ensure_pipeline(lang_code)
+            for _, _, _ in pipeline("Ready.", voice=vid, speed=1.0):
+                pass
+
     def health(self) -> bool:
         # Check the shared model, not the English pipeline: language-specific
         # G2P problems surface at synthesis time for the voice actually used.

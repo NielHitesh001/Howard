@@ -1,5 +1,22 @@
 import { describe, expect, it, vi } from 'vitest';
-import { finishedPauseMs, firstClause, onlyEnglish, oneAtATime, ringSlice, soundsFinished, sttLanguage, toWav16k, type Ring } from './utterance';
+import {
+  browserCutoffMs,
+  createVadState,
+  finishedPauseMs,
+  firstClause,
+  isUnfinishedUtterance,
+  onlyEnglish,
+  oneAtATime,
+  passesBrowserSensitivity,
+  ringSlice,
+  soundsFinished,
+  stepVad,
+  sttLanguage,
+  toWav16k,
+  unfinishedPauseMs,
+  whisperCutoffMs,
+  type Ring,
+} from './utterance';
 
 const ring = (size: number, written: number): Ring => {
   const r: Ring = { buf: new Float32Array(size), pos: written, rate: 16000, stop: () => undefined };
@@ -83,4 +100,83 @@ it('never runs two drafts at once', async () => {
   finish.second(true);
   expect(await second).toBe('second');
   await vi.waitFor(() => expect(drafts.busy()).toBe(false));
+});
+
+describe('adaptive VAD (S2-C_tail_-18dB regression)', () => {
+  it.each([1, 2, 3, 4, 5])('keeps quiet trailing speech (RMS 0.0153) voiced at sensitivity %i', (sensitivity) => {
+    const v = createVadState();
+    let t = 0;
+    const stepMs = 20;
+
+    // 500 ms ambient room silence (RMS = 0.0018)
+    for (let i = 0; i < 25; i++, t += stepMs) stepVad(v, 0.0018, t, sensitivity);
+    expect(v.speech).toBe(false);
+
+    // 1,500 ms normal speech (RMS = 0.1447)
+    for (let i = 0; i < 75; i++, t += stepMs) stepVad(v, 0.1447, t, sensitivity);
+    expect(v.speech).toBe(true);
+
+    // 1,300 ms quiet -18 dB trailing speech (RMS = 0.0153): must stay voiced
+    for (let i = 0; i < 65; i++, t += stepMs) {
+      const res = stepVad(v, 0.0153, t, sensitivity);
+      expect(res.voiced).toBe(true);
+      expect(res.quietMs).toBe(0);
+    }
+
+    // Drop back to ambient room silence: must immediately count quietMs
+    const firstQuiet = stepVad(v, 0.0018, t, sensitivity);
+    expect(firstQuiet.voiced).toBe(false);
+    t += 400;
+    const laterQuiet = stepVad(v, 0.0018, t, sensitivity);
+    expect(laterQuiet.voiced).toBe(false);
+    expect(laterQuiet.quietMs).toBe(400);
+  });
+
+  it('guards floor against onset speech and adapts up to steady room hum', () => {
+    const v = createVadState(0.003);
+    // Loud speech during 120 ms onset must not inflate the noise floor
+    for (let t = 20; t <= 160; t += 20) stepVad(v, 0.15, t, 3);
+    expect(v.speech).toBe(true);
+    expect(v.floor).toBe(0.003);
+
+    // Steady noisy room hum (RMS = 0.009, below onset 0.011) adapts floor upward without triggering speech
+    const noisy = createVadState(0.003);
+    for (let t = 20; t <= 4000; t += 20) stepVad(noisy, 0.009, t, 3);
+    expect(noisy.floor).toBeGreaterThan(0.008);
+    expect(noisy.speech).toBe(false);
+  });
+});
+
+describe('sentence-aware pause ceilings (S2-A/S2-B/S2-D)', () => {
+  it('computes bounded unfinishedPauseMs', () => {
+    expect(unfinishedPauseMs(1600)).toBe(2560); // survives 1.8 s pause, stops before 3.3 s
+    expect(unfinishedPauseMs(800)).toBe(1600);
+    expect(unfinishedPauseMs(3000)).toBe(4500); // hard capped at 4.5 s
+  });
+
+  it('routes Whisper cutoffs by draft resolution and completion', () => {
+    expect(whisperCutoffMs(1600, null)).toBe(2560);
+    expect(whisperCutoffMs(1600, { resolved: false, finished: false })).toBe(2560);
+    expect(whisperCutoffMs(1600, { resolved: true, finished: false })).toBe(2560);
+    expect(whisperCutoffMs(1600, { resolved: true, finished: true })).toBe(640);
+  });
+
+  it('routes Browser cutoffs by finality and unfinished connectors', () => {
+    expect(isUnfinishedUtterance('Remind me to')).toBe(true);
+    expect(isUnfinishedUtterance('check my calendar,')).toBe(true);
+    expect(isUnfinishedUtterance('Open Safari.')).toBe(false);
+    expect(browserCutoffMs(1600, 'Open Safari.', true)).toBe(640);
+    expect(browserCutoffMs(1600, 'Remind me to', true)).toBe(2560);
+    expect(browserCutoffMs(1600, 'check my calendar', false)).toBe(1600);
+  });
+});
+
+describe('browser STT mic sensitivity gate (Bug A)', () => {
+  it('rejects quiet background speech at Noisy room (1) and accepts it at High/Quiet (4-5)', () => {
+    const quiet = new Float32Array(16000).fill(0.012);
+    expect(passesBrowserSensitivity(quiet, 16000, 0.003, 1)).toBe(false);
+    expect(passesBrowserSensitivity(quiet, 16000, 0.003, 4)).toBe(true);
+    expect(passesBrowserSensitivity(quiet, 16000, 0.003, 5)).toBe(true);
+    expect(passesBrowserSensitivity(new Float32Array(0), 16000, 0.003, 1)).toBe(true);
+  });
 });

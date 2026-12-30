@@ -58,6 +58,14 @@ logs/
 /traces/
 coding_task_*
 get-pip.py
+
+# Downloaded Ollama sidecar binaries (fetched on demand via frontend/src-tauri/scripts/download-ollama.sh)
+desktop/src-tauri/binaries/ollama-*
+frontend/src-tauri/binaries/ollama-*
+
+# Optional locally downloaded MediaPipe runtime + models (~41 MB, see frontend/public/vision-tracker/download-models.sh)
+frontend/public/vision-tracker/vendor/
+frontend/public/vision-tracker/models/
 # Junk from mocked-path tests that write to their mock's __repr__ as a path
 MagicMock/
 

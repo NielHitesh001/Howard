@@ -1,3 +1,5 @@
+mod macos_automation;
+
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
@@ -1350,7 +1352,7 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
                 "clone",
                 "--depth",
                 "1",
-                "https://github.com/codeWithNitish01/OpenUltron.git",
+                "https://github.com/NielHitesh001/OpenUltron.git",
                 &clone_target,
             ])
             .stdout(std::process::Stdio::null())
@@ -1368,7 +1370,7 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
                     let mut s = status.lock().await;
                     s.error = Some(format!(
                         "Failed to download OpenUltron: {}. \
-                         Clone manually: git clone https://github.com/codeWithNitish01/OpenUltron.git {}",
+                         Clone manually: git clone https://github.com/NielHitesh001/OpenUltron.git {}",
                         stderr.trim(),
                         clone_target,
                     ));
@@ -1378,7 +1380,7 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
                     let mut s = status.lock().await;
                     s.error = Some(format!(
                         "Failed to download OpenUltron: {}. \
-                         Clone manually: git clone https://github.com/codeWithNitish01/OpenUltron.git {}",
+                         Clone manually: git clone https://github.com/NielHitesh001/OpenUltron.git {}",
                         e, clone_target,
                     ));
                     return;
@@ -3354,6 +3356,9 @@ async fn hide_overlay() -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    if macos_automation::handle_cli_args() {
+        return;
+    }
     let backend: SharedBackend = Arc::new(Mutex::new(BackendManager::default()));
     let configured_at_launch = match read_configured_inference_config() {
         Some(cfg) if cfg.confirmed => {
@@ -3504,6 +3509,18 @@ pub fn run() {
             toggle_overlay,
             hide_overlay,
             get_overlay_conversation,
+            macos_automation::macos_check_permissions,
+            macos_automation::macos_request_permission,
+            macos_automation::macos_open_permission_settings,
+            macos_automation::macos_list_running_apps,
+            macos_automation::macos_list_windows,
+            macos_automation::macos_launch_app,
+            macos_automation::macos_quit_app,
+            macos_automation::macos_focus_window,
+            macos_automation::macos_system_control,
+            macos_automation::macos_file_action,
+            macos_automation::macos_shell_exec,
+            macos_automation::macos_apple_app,
         ])
         .build(tauri::generate_context!())
         .expect("error while building OpenUltron Desktop")

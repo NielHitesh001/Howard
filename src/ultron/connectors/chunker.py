@@ -256,20 +256,27 @@ class SemanticChunker:
 
         parent_meta: Dict[str, Any] = dict(metadata or {})
 
-        if doc_type in ("event", "contact"):
+        if doc_type in ("event", "contact", "project_digest"):
             return [ChunkResult(content=text, index=0, metadata=parent_meta)]
 
         if doc_type == "email":
             raw_chunks = self._chunk_email(text)
         elif doc_type == "message":
             raw_chunks = self._chunk_message(text)
+        elif doc_type == "project_file":
+            raw_chunks = self._chunk_project_file(text)
         else:
             raw_chunks = self._chunk_document(text)
 
-        # Apply overlap globally between consecutive chunks.
+        # Apply overlap globally between consecutive chunks (except project_file,
+        # where each chunk keeps its `# Project: ... | File: ...` header at line 1).
         contents = [c for c, _ in raw_chunks]
         metas = [m for _, m in raw_chunks]
-        overlapped = _apply_overlap(contents, overlap_tokens=self.overlap_tokens)
+        overlapped = (
+            contents
+            if doc_type == "project_file"
+            else _apply_overlap(contents, overlap_tokens=self.overlap_tokens)
+        )
 
         results: List[ChunkResult] = []
         for idx, (content, extra_meta) in enumerate(zip(overlapped, metas)):
@@ -357,6 +364,53 @@ class SemanticChunker:
     def _chunk_message(self, text: str) -> List[Tuple[str, Dict[str, Any]]]:
         """Pack a message via paragraphs → sentences → force-split."""
         return [(c, {}) for c in self._pack_text(text)]
+
+    def _chunk_project_file(self, text: str) -> List[Tuple[str, Dict[str, Any]]]:
+        """Greedily pack code/doc paragraphs up to content budget, preserving header."""
+        if text.startswith("# Project: ") and "\n" in text:
+            header_line, body = text.split("\n", 1)
+            header_prefix = header_line.strip() + "\n"
+        else:
+            header_prefix, body = "", text
+
+        if not body.strip():
+            return [(text.strip(), {})]
+
+        budget_tokens = max(32, self._content_tokens - _count_tokens(header_prefix))
+        budget_chars = max(128, self._content_chars - len(header_prefix))
+
+        paragraphs = [p.strip() for p in _PARAGRAPH_SPLIT_RE.split(body) if p.strip()]
+        blocks: List[str] = []
+        for para in paragraphs:
+            if len(para) <= budget_chars and _count_tokens(para) <= budget_tokens:
+                blocks.append(para)
+                continue
+            lines = para.splitlines()
+            line_chunks = _accumulate_capped(
+                lines,
+                max_tokens=budget_tokens,
+                max_chars=budget_chars,
+                sep="\n",
+            )
+            for lc in line_chunks:
+                if len(lc) <= budget_chars and _count_tokens(lc) <= budget_tokens:
+                    blocks.append(lc)
+                else:
+                    blocks.extend(
+                        _force_split(
+                            lc,
+                            max_chars=budget_chars,
+                            max_tokens=budget_tokens,
+                        )
+                    )
+
+        packed = _accumulate_capped(
+            blocks,
+            max_tokens=budget_tokens,
+            max_chars=budget_chars,
+            sep="\n\n",
+        )
+        return [(header_prefix + c, {}) for c in packed if c.strip()]
 
     def _chunk_document(self, text: str) -> List[Tuple[str, Dict[str, Any]]]:
         """Split on ## headings → paragraphs → sentences → force-split."""

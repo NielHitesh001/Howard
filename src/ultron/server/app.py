@@ -488,6 +488,25 @@ def create_app(
 
     app.include_router(ultron_router)
     ultron_voice.warm()  # first spoken reply otherwise waits on scipy's import
+    from ultron.server.api_routes import preload_tts_on_startup
+
+    @app.on_event("startup")
+    async def _preload_tts_backend() -> None:
+        await preload_tts_on_startup(app)
+
+    from ultron.connectors.local_projects import (
+        start_project_indexing,
+        stop_project_indexing,
+    )
+
+    @app.on_event("startup")
+    async def _start_project_index_daemon() -> None:
+        start_project_indexing(app)
+
+    @app.on_event("shutdown")
+    async def _stop_project_index_daemon() -> None:
+        stop_project_indexing(app)
+
     app_tracker.start()  # Windows app-usage sampler (app names only, local DB)
     assistant_tools.start()  # reminders + daily morning brief
     include_all_routes(app)

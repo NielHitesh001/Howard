@@ -80,7 +80,13 @@ def test_clean_temp_only_deletes_old_regular_files_and_skips_hidden(
     socket_handle = None
     if os.name != "nt" and hasattr(socket, "AF_UNIX"):
         socket_handle = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        socket_handle.bind(str(socket_path))
+        # macOS limits sun_path to 104 bytes; bind relative to tmp_path.
+        prev_cwd = os.getcwd()
+        try:
+            os.chdir(tmp_path)
+            socket_handle.bind("live-agent.sock")
+        finally:
+            os.chdir(prev_cwd)
         os.utime(socket_path, (old_time, old_time))
 
     monkeypatch.setattr(pc_control, "_temp_dirs", lambda: [tmp_path])

@@ -844,7 +844,14 @@ def _try_section(
                         f"  [green]✓[/green] Switched to {new_model}; answered: "
                         f"{answer2[:120]}"
                     )
-                    say("  Restart Ultron to use it: Start Ultron.cmd")
+                    restart_cmd = (
+                        "Start Ultron.cmd"
+                        if sys.platform == "win32"
+                        else './"Start Ultron.command"'
+                        if sys.platform == "darwin"
+                        else "uv run ultron gui"
+                    )
+                    say(f"  Restart Ultron to use it: {restart_cmd}")
                 else:
                     results.append(
                         CheckResult(

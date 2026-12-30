@@ -1,8 +1,8 @@
-"""Ultron desktop app: a tray icon that keeps Ultron running in the background
+"""Ultron desktop app: a tray / menu-bar icon that keeps Ultron running in the background
 and always listening for "Ultron".
 
 Run:  .venv\\Scripts\\pythonw.exe -m ultron.ultron_desktop   (Windows)
-      .venv/bin/python -m ultron.ultron_desktop            (Linux)
+      .venv/bin/python -m ultron.ultron_desktop            (macOS / Linux)
 (the tray menu can also make it start at login).
 
 Privacy by design:
@@ -11,8 +11,9 @@ Privacy by design:
   after "Ultron" is sent, as text, to the Ultron server on 127.0.0.1.
 - After a reply Ultron listens for a follow-up for a few seconds only, so
   nearby conversation isn't transcribed and sent to the cloud.
-- "Private voice" in the tray speaks with the offline Windows voice (espeak-ng on
-  Linux), so reply text isn't sent to Microsoft's online neural voice either.
+- "Private voice" in the tray speaks with the offline OS voice (say on macOS,
+  SAPI on Windows, espeak-ng on Linux), so reply text isn't sent to Microsoft's
+  online neural voice either.
 - The mic pauses while the HUD page is listening (no double answers), and
   "Listening" in the tray turns it off completely.
 """
@@ -24,6 +25,7 @@ import ctypes
 import json
 import logging
 import os
+import plistlib
 import queue
 import re
 import shutil
@@ -55,6 +57,10 @@ CHUNK = 1280  # 80 ms, openWakeWord's frame size
 NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 IS_WIN = sys.platform == "win32"
+IS_MAC = sys.platform == "darwin"
+MAC_LAUNCH_AGENT = (
+    Path.home() / "Library" / "LaunchAgents" / "com.ultron.desktop.plist"
+)
 AUTOSTART = (
     Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
     / "autostart"
@@ -71,8 +77,28 @@ _DEFAULTS = {
     "voice": "",  # "" = Ultron voice
     "wake_threshold": 0.5,
     "follow_up_s": 8,
-    "pause_s": 1.1,
+    "pause_s": 1.6,
+    "pause_ms": 1600,
+    "sensitivity": 3,
+    "barge_in": True,
+    "rate": 1.05,
 }
+
+_DESKTOP_ONSET_MULT = (4.5, 3.8, 3.0, 2.5, 2.0)
+_DESKTOP_MIN_ONSET = (720, 560, 420, 300, 200)
+_DESKTOP_SUSTAIN_MULT = (2.8, 2.4, 2.0, 1.8, 1.6)
+_DESKTOP_MIN_SUSTAIN = (300, 240, 180, 130, 90)
+
+
+def desktop_vad_bars(sensitivity: int) -> tuple[float, int, float, int]:
+    """Return (onset_mult, min_onset, sustain_mult, min_sustain) for sensitivity 1..5."""
+    idx = max(0, min(4, int(sensitivity or 3) - 1))
+    return (
+        _DESKTOP_ONSET_MULT[idx],
+        _DESKTOP_MIN_ONSET[idx],
+        _DESKTOP_SUSTAIN_MULT[idx],
+        _DESKTOP_MIN_SUSTAIN[idx],
+    )
 _HALLUCINATION = re.compile(
     r"^\W*(thank you|thanks for watching|you|bye|\.+|okay)\W*$", re.I
 )
@@ -96,7 +122,10 @@ _VIRTUAL = re.compile(
 
 def load_settings() -> dict:
     try:
-        s = {**_DEFAULTS, **json.loads(SETTINGS.read_text(encoding="utf-8"))}
+        raw = json.loads(SETTINGS.read_text(encoding="utf-8"))
+        s = {**_DEFAULTS, **raw}
+        if "pause_ms" in raw and "pause_s" not in raw:
+            s["pause_s"] = round(int(s["pause_ms"]) / 1000.0, 2)
         if s["voice"] == "en-GB-RyanNeural":  # the old Ultron voice -> Ultron's
             s["voice"] = ""
         return s
@@ -117,7 +146,14 @@ def load_env() -> None:
         "UV_NO_SYNC": "1",
     }.items():
         os.environ.setdefault(k, v)
-    os.environ["PATH"] += os.pathsep + r"C:\Program Files\eSpeak NG"
+    if IS_WIN:
+        os.environ["PATH"] += os.pathsep + r"C:\Program Files\eSpeak NG"
+    elif IS_MAC:
+        parts = os.environ.get("PATH", "").split(os.pathsep)
+        for extra in ("/opt/homebrew/bin", "/usr/local/bin"):
+            if extra not in parts and Path(extra).is_dir():
+                parts.append(extra)
+        os.environ["PATH"] = os.pathsep.join(parts)
     try:
         for line in KEYS.read_text(encoding="utf-8-sig").splitlines():
             line = line.strip()
@@ -190,11 +226,10 @@ def _stt_language() -> str:
 
 
 def _omniroute_cmd() -> str | None:
-    """OmniRoute's launcher (npm's global install), or None when it isn't installed."""
-    appdata = os.environ.get("APPDATA")
-    if appdata and (npm := Path(appdata) / "npm" / "omniroute.cmd").exists():
-        return str(npm)
-    return shutil.which("omniroute")
+    """OmniRoute's launcher (npm/conda global install), or None when it isn't installed."""
+    from ultron.first_run import find_omniroute_bin
+
+    return find_omniroute_bin()
 
 
 _LOOPBACK = ("127.0.0.1", "localhost", "::1", "0.0.0.0")
@@ -395,6 +430,18 @@ def stop_services() -> None:
 
 
 def set_autostart(on: bool) -> None:
+    if IS_MAC and AUTOSTART.parent.name == "autostart":
+        if on:
+            MAC_LAUNCH_AGENT.parent.mkdir(parents=True, exist_ok=True)
+            data = {
+                "Label": "com.ultron.desktop",
+                "ProgramArguments": [sys.executable, "-m", "ultron.ultron_desktop"],
+                "RunAtLoad": True,
+            }
+            MAC_LAUNCH_AGENT.write_bytes(plistlib.dumps(data))
+        else:
+            MAC_LAUNCH_AGENT.unlink(missing_ok=True)
+        return
     if not IS_WIN:
         if on:
             AUTOSTART.parent.mkdir(parents=True, exist_ok=True)
@@ -421,6 +468,8 @@ def set_autostart(on: bool) -> None:
 
 
 def autostart_on() -> bool:
+    if IS_MAC and AUTOSTART.parent.name == "autostart":
+        return MAC_LAUNCH_AGENT.is_file()
     if not IS_WIN:
         return AUTOSTART.is_file()
     import winreg
@@ -503,6 +552,7 @@ class Mouth:
         self.last_spoke = 0.0
         self.said: collections.deque = collections.deque(maxlen=8)  # (time, sentence)
         self._sapi = None
+        self._proc: subprocess.Popen | None = None
         from ultron import ultron_voice
 
         ultron_voice.warm()  # so the first reply isn't held up by scipy's import
@@ -524,6 +574,11 @@ class Mouth:
                 self._sapi.Speak("", 3)  # SVSFlagsAsync | SVSFPurgeBeforeSpeak
             except Exception:
                 pass
+        if self._proc is not None and self._proc.poll() is None:
+            try:
+                self._proc.terminate()
+            except OSError:
+                pass
 
     def echo(self, heard: str) -> bool:
         """True when the mic only caught Ultron's own recent words (the desktop mic has no echo cancelling)."""
@@ -536,23 +591,39 @@ class Mouth:
     def _edge(self, text: str) -> np.ndarray | None:
         from ultron import ultron_voice
 
-        return ultron_voice.synth(text, self.s.get("voice") or None)
+        return ultron_voice.synth(
+            text, self.s.get("voice") or None, rate=self.s.get("rate")
+        )
 
     def _local(self, text: str, gen: int) -> None:
         if not IS_WIN:
             espeak = shutil.which("espeak-ng") or shutil.which("espeak")
-            if not espeak:
-                log.warning("No offline voice: install espeak-ng")
+            if espeak:
+                # text on stdin, so a reply starting with "-" is never read as a flag
+                p = subprocess.Popen([espeak], stdin=subprocess.PIPE)
+                self._proc = p
+                assert p.stdin is not None
+                p.stdin.write(text.encode())
+                p.stdin.close()
+                while p.poll() is None:
+                    if gen != self.gen:
+                        p.terminate()
+                        return
+                    time.sleep(0.1)
                 return
-            # text on stdin, so a reply starting with "-" is never read as a flag
-            p = subprocess.Popen([espeak], stdin=subprocess.PIPE)
-            p.stdin.write(text.encode())
-            p.stdin.close()
-            while p.poll() is None:
-                if gen != self.gen:
-                    p.terminate()
-                    return
-                time.sleep(0.1)
+            if IS_MAC and (say_bin := shutil.which("say")):
+                p = subprocess.Popen([say_bin, "-f", "-"], stdin=subprocess.PIPE)
+                self._proc = p
+                assert p.stdin is not None
+                p.stdin.write(text.encode("utf-8"))
+                p.stdin.close()
+                while p.poll() is None:
+                    if gen != self.gen:
+                        p.terminate()
+                        return
+                    time.sleep(0.1)
+                return
+            log.warning("No offline voice: install espeak-ng")
             return
         import comtypes.client
 
@@ -827,8 +898,11 @@ class Ears:
             )
             # While Ultron talks (and for the room's echo just after) its own voice reaches the
             # mic, so only a much louder voice counts.
+            onset_mult, min_onset, sustain_mult, min_sustain = desktop_vad_bars(
+                int(s.get("sensitivity", 3))
+            )
             echoing = mouth.speaking or time.time() - mouth.last_spoke < 0.6
-            loud = level > max(noise * (6 if echoing else 3), 500)
+            loud = level > max(noise * (6 if echoing else onset_mult), min_onset)
             if follow and loud:
                 self.app.set_state("hearing")
                 self._hear(stream, stt, [*pre, chunk], noise, wake_word=False)
@@ -842,7 +916,9 @@ class Ears:
                     frames.append(c)
                     lv = float(np.sqrt(np.mean(c.astype(np.float32) ** 2)))
                     peak = max(peak, lv)
-                    quiet = quiet + 1 if lv < max(noise * 1.8, 250) else 0
+                    quiet = (
+                        quiet + 1 if lv < max(noise * sustain_mult, min_sustain) else 0
+                    )
                 audio = np.concatenate([*pre, *frames]).astype(np.float32) / 32768.0
                 audio = np.concatenate(
                     [audio, np.zeros(SR // 4, np.float32)]
@@ -861,7 +937,8 @@ class Ears:
                     self.app.set_state("hearing")
                     self._hear(stream, stt, frames, noise, wake_word=True)
                 elif (
-                    mouth.speaking
+                    s.get("barge_in", True)
+                    and mouth.speaking
                     and is_barge_in(
                         heard, [t for at, t in mouth.said if time.time() - at < 20]
                     )
@@ -881,16 +958,17 @@ class Ears:
 
     def _hear(self, stream, stt, frames, noise, wake_word: bool) -> None:
         s = self.app.s
+        _, _, sustain_mult, min_sustain = desktop_vad_bars(int(s.get("sensitivity", 3)))
         start = last_voice = time.time()
         voiced = bool(frames)
         while time.time() - start < 20:
             chunk = stream.read(CHUNK)[0][:, 0]
             frames.append(chunk)
             if float(np.sqrt(np.mean(chunk.astype(np.float32) ** 2))) > max(
-                noise * 2.5, 400
+                noise * sustain_mult, min_sustain
             ):
                 last_voice, voiced = time.time(), True
-            if voiced and time.time() - last_voice > s["pause_s"]:
+            if voiced and time.time() - last_voice > float(s.get("pause_s", 1.6)):
                 break
             if not voiced and time.time() - start > 5:
                 self.app.set_state("idle")
@@ -938,7 +1016,19 @@ class Ears:
 
 
 def _find_browser() -> Path | None:
-    """Edge on Windows, else the first Chromium-family browser on PATH."""
+    """Edge on Windows, Chromium-family app on macOS, else first on PATH."""
+    if IS_MAC:
+        mac_apps = (
+            "Google Chrome.app/Contents/MacOS/Google Chrome",
+            "Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            "Brave Browser.app/Contents/MacOS/Brave Browser",
+            "Chromium.app/Contents/MacOS/Chromium",
+        )
+        for root in (Path("/Applications"), Path.home() / "Applications"):
+            for rel in mac_apps:
+                p = root / rel
+                if p.is_file():
+                    return p
     return next(
         (
             p
@@ -1147,7 +1237,8 @@ def widget_label_font(size: int) -> tuple[str, int, str]:
     size is given in pixels instead (a negative size). At 96 DPI the 15 pt
     label is 20 px tall, and it keeps that share of the orb at any scale.
     """
-    return ("Segoe UI", -max(13, round(size * 0.16 * 96 / 72)), "bold")
+    family = "Helvetica Neue" if IS_MAC else "Segoe UI"
+    return (family, -max(13, round(size * 0.16 * 96 / 72)), "bold")
 
 
 class Widget:
@@ -1453,6 +1544,13 @@ class UltronApp:
                     f"{API}/v1/ultron/events", params={"client": "desktop"}, timeout=5
                 ).json()
                 self.hud_listening = bool(d.get("hud_listening"))
+                vs = d.get("voice_settings")
+                if isinstance(vs, dict):
+                    for k in ("sensitivity", "pause_ms", "pause_s", "barge_in", "rate"):
+                        if vs.get(k) is not None:
+                            self.s[k] = vs[k]
+                    if vs.get("voice") and vs.get("engine") == "ultron":
+                        self.s["voice"] = vs["voice"]
                 vision = bool(d.get("vision_on"))
                 float_hud(vision and bool(d.get("vision_mini")))
                 self.pilot = (
@@ -1562,15 +1660,17 @@ class UltronApp:
                 checked=lambda _i: bool(self.s.get("ollama_autostart", False)),
             ),
             Item(
-                "Pilot mode (I drive the PC)",
+                "Pilot mode (I drive the Mac)"
+                if IS_MAC
+                else "Pilot mode (I drive the PC)",
                 lambda *_: self._set_pilot(not self.pilot),
                 checked=lambda _i: bool(self.pilot),
             ),
             pystray.Menu.SEPARATOR,
             Item(
-                "Support Ultron",
+                "GitHub",
                 lambda *_: webbrowser.open(
-                    "https://github.com/codeWithNitish01/OpenUltron#support-ultron"
+                    "https://github.com/NielHitesh001/OpenUltron"
                 ),
             ),
             Item("Quit Ultron", self.quit),
@@ -1637,6 +1737,22 @@ class UltronApp:
 
     def run(self) -> None:
         import pystray
+
+        # macOS AppKit requires the menu-bar icon loop directly on the main thread;
+        # running Tk alongside Cocoa pystray in one process violates main-thread rules.
+        if IS_MAC and not os.environ.get("ULTRON_TK_WIDGET"):
+            self.icon = pystray.Icon(
+                "ultron",
+                self._image(self.COLORS["starting"]),
+                "Ultron: starting up",
+                self.menu(),
+            )
+            threading.Thread(target=self._boot, daemon=True, name="ultron-boot").start()
+            self.icon.run()
+            if self.done:
+                logging.shutdown()
+                os._exit(0)
+            return
 
         # Linux: open Tk before the tray starts. Tk holds the GIL while it connects to X,
         # and pystray grabs the whole X server for a moment: together they deadlock.

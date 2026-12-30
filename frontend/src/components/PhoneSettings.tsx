@@ -81,6 +81,9 @@ type Props = {
   onKey: (key: string) => Promise<boolean>;
   onSupport: () => void;
   updates: UpdateState;
+  localModels?: string[];
+  activeLocalModel?: string;
+  onSelectLocalModel?: (model: string) => void;
 };
 
 export function PhoneSettings(p: Props) {
@@ -146,13 +149,30 @@ export function PhoneSettings(p: Props) {
               <PhoneLinkSettings link={link} linked={p.linked} onChange={p.onLink} onSave={p.onSave} onScan={p.onScan} onForget={p.onForget} />
             )}
             {p.linked && (
-              <label>
-                Your PC answers with
-                <select value={s.model} onChange={(e) => update({ model: e.target.value as Settings['model'] })}>
-                  <option value="ultron-free">Cloud first (fast, free)</option>
-                  <option value="qwen3.5:2b">Its own AI only (private, slower)</option>
-                </select>
-              </label>
+              <>
+                <label>
+                  Your PC answers with
+                  <select value={s.model} onChange={(e) => update({ model: e.target.value as Settings['model'] })}>
+                    <option value="ultron-free">Cloud first (fast, free)</option>
+                    <option value="qwen3.5:2b">Its own AI only (private, slower)</option>
+                  </select>
+                </label>
+                {p.localModels && p.localModels.length > 0 && (
+                  <label>
+                    Local model on PC
+                    <select
+                      value={p.activeLocalModel || p.localModels[0]}
+                      onChange={(e) => p.onSelectLocalModel?.(e.target.value)}
+                    >
+                      {p.localModels.map((m) => (
+                        <option key={m} value={m}>
+                          {m === 'qwen3.5:4b' || m === 'qwen3.5:4b:latest' ? `${m} (default · fast)` : m}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+              </>
             )}
           </>
         )}
@@ -169,9 +189,9 @@ export function PhoneSettings(p: Props) {
               <label>
                 Voice engine
                 <select value={s.engine} onChange={(e) => update({ engine: e.target.value as Settings['engine'] })}>
+                  <option value="kokoro">Kokoro (your PC, natural, private)</option>
                   <option value="ultron">Ultron (deep, metallic)</option>
                   <option value="browser">Phone voice (instant)</option>
-                  <option value="kokoro">Kokoro (your PC, about 3 s per sentence)</option>
                 </select>
               </label>
             )}
@@ -257,9 +277,9 @@ export function PhoneSettings(p: Props) {
               {!web && <Row name="What’s new" now="What changed in each version" onClick={() => go('notes')} />}
               <Row name="What you can say" now="Examples for everything Ultron does" onClick={() => go('help')} />
             </Card>
-            <Links from={[['problem', 'Report a problem', 'Opens GitHub. Never post your AI keys'], ['privacy', 'Privacy', 'What leaves your phone, and where it goes'], ['star', 'Source code', 'Open source, by Nitish and contributors']]} />
+            <Links from={[['problem', 'Report a problem', 'Opens GitHub. Never post your AI keys'], ['privacy', 'Privacy', 'What leaves your phone, and where it goes'], ['star', 'Source code', 'Open source, by Niel Hitesh and contributors']]} />
             <h3>Credits</h3>
-            <Links from={[['instagram', 'Made by Nitish', '@mrashwathama on Instagram'], ...(web ? [] : [['credits', 'Open projects', 'What Pilot builds on'] as ['credits', string, string]])]} />
+            <Links from={[['github', 'Made by Niel Hitesh', '@NielHitesh001 on GitHub'], ...(web ? [] : [['credits', 'Open projects', 'What Pilot builds on'] as ['credits', string, string]])]} />
             <Reset onReset={p.onReset} />
           </>
         )}

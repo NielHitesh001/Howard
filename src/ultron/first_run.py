@@ -37,6 +37,8 @@ LOCAL_KEYS = ("OLLAMA_HOST", "OMNIROUTE_LOCAL_FALLBACK", "ULTRON_VISION_MODEL")
 SETUP_HINT = (
     '.\\"Start Ultron.cmd" --setup'  # unquoted, "start" is a command of its own
     if sys.platform == "win32"
+    else './"Start Ultron.command" --setup'
+    if sys.platform == "darwin"
     else "uv run python -m ultron.launcher --setup --no-start"  # in Ultron's folder
 )
 
@@ -320,11 +322,34 @@ def pull(url: str, model: str, say: Say) -> bool:
     return False
 
 
-def omniroute_installed() -> bool:
+_EXTRA_OMNIROUTE_DIRS = (
+    "/opt/anaconda3/bin",
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+    str(Path.home() / "anaconda3" / "bin"),
+    str(Path.home() / "miniconda3" / "bin"),
+    str(Path.home() / ".npm-global" / "bin"),
+)
+
+
+def find_omniroute_bin() -> str | None:
+    """Path to the installed OmniRoute CLI, or None when not found."""
     appdata = os.environ.get("APPDATA")
-    if appdata and (Path(appdata) / "npm" / "omniroute.cmd").exists():
-        return True
-    return shutil.which("omniroute") is not None
+    if appdata and (npm := Path(appdata) / "npm" / "omniroute.cmd").exists():
+        return str(npm)
+    if found := shutil.which("omniroute"):
+        return found
+    # Avoid leaking host installs into hermetic unit tests that clear PATH.
+    if not os.environ.get("PYTEST_CURRENT_TEST"):
+        for d in _EXTRA_OMNIROUTE_DIRS:
+            cand = Path(d) / "omniroute"
+            if cand.is_file() and os.access(cand, os.X_OK):
+                return str(cand)
+    return None
+
+
+def omniroute_installed() -> bool:
+    return find_omniroute_bin() is not None
 
 
 # -- the questions ------------------------------------------------------------------

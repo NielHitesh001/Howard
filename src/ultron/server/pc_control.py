@@ -1,4 +1,4 @@
-"""Ultron PC control (Windows): open/close apps, system status, temp cleanup,
+"""Ultron PC control (macOS, Windows, Linux): open/close apps, system status, temp cleanup,
 startup apps.
 
 Safety model (OWASP LLM06 "excessive agency"): read-only and low-risk actions
@@ -12,6 +12,7 @@ browser to leak data to an attacker's URL.
 from __future__ import annotations
 
 import os
+import plistlib
 import re
 import shlex
 import shutil
@@ -176,6 +177,19 @@ _PROTECTED = {
     "llama-server",
     "ultron",
     "msmpeng",
+    "finder",
+    "windowserver",
+    "dock",
+    "systemuiserver",
+    "controlcenter",
+    "loginwindow",
+    "launchd",
+    "kernel_task",
+    "coreaudiod",
+    "mds",
+    "mds_stores",
+    "spotlight",
+    "antigravity",
 }
 
 _ALIASES = {
@@ -202,6 +216,38 @@ _ALIASES = {
     "control panel": "control",
 }
 
+_MAC_ALIASES = {
+    "chrome": "google chrome",
+    "google chrome": "google chrome",
+    "edge": "microsoft edge",
+    "microsoft edge": "microsoft edge",
+    "safari": "safari",
+    "browser": "safari",
+    "finder": "finder",
+    "files": "finder",
+    "file explorer": "finder",
+    "explorer": "finder",
+    "file manager": "finder",
+    "settings": "system settings",
+    "system settings": "system settings",
+    "system preferences": "system preferences",
+    "control panel": "system settings",
+    "task manager": "activity monitor",
+    "activity monitor": "activity monitor",
+    "notepad": "textedit",
+    "textedit": "textedit",
+    "notes": "notes",
+    "calc": "calculator",
+    "calculator": "calculator",
+    "terminal": "terminal",
+    "cmd": "terminal",
+    "command prompt": "terminal",
+    "powershell": "terminal",
+    "vs code": "visual studio code",
+    "vscode": "visual studio code",
+    "visual studio code": "visual studio code",
+}
+
 # Full app names on Linux, tried when no installed app has the spoken name itself.
 _VS_CODE = ("visual studio code", "code - oss")
 _LINUX_ALIASES = {
@@ -226,6 +272,7 @@ def _app_dirs() -> list[Path]:
     return [
         Path("/Applications"),
         Path("/System/Applications"),
+        Path("/System/Applications/Utilities"),
         Path("/Applications/Utilities"),
         Path.home() / "Applications",
     ]
@@ -322,6 +369,9 @@ def _start_menu_shortcuts() -> dict[str, Path]:
         for root in _app_dirs():
             for app in root.glob("*.app"):
                 found.setdefault(app.stem.lower(), app)
+        finder = Path("/System/Library/CoreServices/Finder.app")
+        if finder.exists():
+            found.setdefault("finder", finder)
         return found
     if _LINUX:
         return _linux_apps()
@@ -419,6 +469,73 @@ _APPROVED = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved
 
 
 def _startup_entries() -> list[dict[str, Any]]:
+    import ctypes
+
+    if _MAC and not hasattr(ctypes, "windll"):
+        out: list[dict[str, Any]] = []
+        agents_dir = Path.home() / "Library" / "LaunchAgents"
+        if agents_dir.is_dir():
+            for plist in sorted(agents_dir.glob("*.plist")):
+                try:
+                    data = plistlib.loads(plist.read_bytes())
+                except Exception:
+                    continue
+                if not isinstance(data, dict):
+                    continue
+                out.append(
+                    {
+                        "name": str(data.get("Label") or plist.stem),
+                        "enabled": not bool(data.get("Disabled", False)),
+                        "scope": "LaunchAgents",
+                        "path": str(plist),
+                    }
+                )
+        try:
+            r = subprocess.run(
+                [
+                    "osascript",
+                    "-e",
+                    'tell application "System Events" to get the name of every login item',
+                ],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            if r.returncode == 0 and r.stdout.strip():
+                for item in r.stdout.strip().split(","):
+                    name = item.strip()
+                    if name:
+                        out.append(
+                            {
+                                "name": name,
+                                "enabled": True,
+                                "scope": "LoginItems",
+                            }
+                        )
+        except Exception:
+            pass
+        return out
+
+    if _LINUX and not hasattr(ctypes, "windll"):
+        out = []
+        autostart = (
+            Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+            / "autostart"
+        )
+        if autostart.is_dir():
+            for entry in sorted(autostart.glob("*.desktop")):
+                meta = _desktop_entry(entry)
+                out.append(
+                    {
+                        "name": meta.get("Name") or entry.stem,
+                        "enabled": meta.get("Hidden", "").lower() != "true",
+                        "scope": "autostart",
+                        "path": str(entry),
+                    }
+                )
+        return out
+
     import winreg
 
     out = []
@@ -476,6 +593,12 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
             return f"Opened {target}."
         lnks = _start_menu_shortcuts()
         hit = _linux_app(key, lnks) if _LINUX else lnks.get(key)
+        if hit is None and _MAC:
+            alias = _MAC_ALIASES.get(key, "")
+            if alias:
+                hit = lnks.get(alias)
+            if hit is None and key == "settings":
+                hit = lnks.get("system preferences")
         if hit is None and not _LINUX:
             partial = [p for n, p in lnks.items() if key in n]
             if _MAC:  # whole words first, then the shortest name: "codex" -> Codex, not CodexBar
@@ -534,7 +657,8 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         }
 
     if name == "system_status":
-        disk = shutil.disk_usage("C:\\")
+        disk_root = "C:\\" if sys.platform == "win32" else "/"
+        disk = shutil.disk_usage(disk_root)
         mem = psutil.virtual_memory()
         # ponytail: rank by memory only; timing CPU per process took ~10 s on
         # this laptop. Overall CPU % is still reported.
@@ -546,12 +670,13 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
             except (psutil.Error, AttributeError):
                 pass
         top = sorted(heavy.items(), key=lambda kv: -kv[1])[:6]
+        disk_key = "disk_c" if sys.platform == "win32" else "disk"
         return {
             "cpu_pct": psutil.cpu_percent(0.3),
             "ram_used_pct": mem.percent,
             "ram_free_gb": round(mem.available / 2**30, 1),
-            "disk_c_free_gb": round(disk.free / 2**30, 1),
-            "disk_c_used_pct": round(disk.used / disk.total * 100),
+            f"{disk_key}_free_gb": round(disk.free / 2**30, 1),
+            f"{disk_key}_used_pct": round(disk.used / disk.total * 100),
             "top_apps_by_memory": [{"app": n, "ram_mb": round(m)} for n, m in top],
         }
 
@@ -584,7 +709,10 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         }
 
     if name == "startup_apps":
-        return {"startup_apps": _startup_entries()}
+        entries = [
+            {k: v for k, v in e.items() if k != "path"} for e in _startup_entries()
+        ]
+        return {"startup_apps": entries}
 
     if name == "set_startup_app":
         target = str(args.get("name", "")).strip().lower()
@@ -597,11 +725,23 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
             return f"No startup app matches {target}."
         if hit["scope"] == "HKLM":
             return f"{hit['name']} is set for all users; changing it needs administrator rights, so use Task Manager > Startup apps."
+        if hit["scope"] == "LoginItems" and enable:
+            return (
+                f"To add {hit['name']} back to Login Items, open System Settings > "
+                "General > Login Items."
+            )
         verb = "enable" if enable else "disable"
+        when_label = (
+            "starting at login" if (_MAC or _LINUX) else "starting with Windows"
+        )
+        confirm_args: dict[str, Any] = {"name": hit["name"], "enabled": enable}
+        if "path" in hit:
+            confirm_args["path"] = hit["path"]
+        confirm_args["scope"] = hit["scope"]
         return {
-            "confirm": f"I'm about to {verb} {hit['name']} starting with Windows. Say yes to confirm, or cancel.",
+            "confirm": f"I'm about to {verb} {hit['name']} {when_label}. Say yes to confirm, or cancel.",
             "action": "set_startup",
-            "args": {"name": hit["name"], "enabled": enable},
+            "args": confirm_args,
         }
 
     return f"Unknown PC tool {name}"
@@ -641,6 +781,50 @@ def execute(action: str, args: dict[str, Any]) -> str:
         return f"Done. Deleted {deleted} temp files and freed about {freed / 2**20:.0f} MB. Files in use were skipped."
 
     if action == "set_startup":
+        import ctypes
+
+        scope = args.get("scope", "")
+        if _MAC and not hasattr(ctypes, "windll"):
+            if scope == "LaunchAgents" and args.get("path"):
+                plist = Path(args["path"])
+                data = plistlib.loads(plist.read_bytes())
+                data["Disabled"] = not bool(args["enabled"])
+                plist.write_bytes(plistlib.dumps(data))
+                uid = os.getuid()
+                verb = "bootstrap" if args["enabled"] else "bootout"
+                subprocess.run(
+                    ["launchctl", verb, f"gui/{uid}", str(plist)],
+                    capture_output=True,
+                    check=False,
+                )
+                return f"{args['name']} will {'now' if args['enabled'] else 'no longer'} start at login."
+            if scope == "LoginItems" and not args["enabled"]:
+                safe = str(args["name"]).replace("\\", "\\\\").replace('"', '\\"')
+                subprocess.run(
+                    [
+                        "osascript",
+                        "-e",
+                        f'tell application "System Events" to delete login item "{safe}"',
+                    ],
+                    capture_output=True,
+                    check=False,
+                )
+                return f"{args['name']} was removed from Login Items."
+            return f"Couldn't update startup item {args['name']}."
+
+        if _LINUX and not hasattr(ctypes, "windll"):
+            if scope == "autostart" and args.get("path"):
+                entry = Path(args["path"])
+                text = entry.read_text(encoding="utf-8", errors="replace")
+                hidden = "false" if args["enabled"] else "true"
+                if re.search(r"^Hidden=", text, re.M):
+                    text = re.sub(r"^Hidden=.*$", f"Hidden={hidden}", text, flags=re.M)
+                else:
+                    text = text.rstrip("\n") + f"\nHidden={hidden}\n"
+                entry.write_text(text, encoding="utf-8")
+                return f"{args['name']} will {'now' if args['enabled'] else 'no longer'} start at login."
+            return f"Couldn't update startup item {args['name']}."
+
         import winreg
 
         flag = (b"\x02" if args["enabled"] else b"\x03") + b"\x00" * 11

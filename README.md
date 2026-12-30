@@ -4,9 +4,9 @@
 
 # Talk to your PC or your phone. It answers. Then it does the work.
 
-### One free, open-source assistant for Windows and Android. Ask it anything out loud, or switch on **Pilot** and it uses the mouse or the touchscreen for you.
+### One free, open-source assistant for macOS, Windows, Linux, and Android. Ask it anything out loud, or switch on **Pilot** and it uses the mouse or the touchscreen for you.
 
-> 🎉 **New: Ultron is on your phone.** Ultron for Android 1.0.10 is out as a test version. **[Download the APK and see what's new](https://github.com/codeWithNitish01/OpenUltron/releases/tag/android-v1.0.10-test)**
+> 🎉 **New: Ultron is on your phone.** Ultron for Android 1.0.10 is out as a test version. **[Download the APK and see what's new](https://github.com/NielHitesh001/OpenUltron/releases/tag/android-v1.0.10-test)**
 
 ### 📖 Setup guides: [💻 PC guide](docs/getting-started/voice-assistant.md) · [📱 Android guide](docs/getting-started/android.md)
 
@@ -15,13 +15,13 @@
 | <img src="assets/pilot-demo.gif" alt="Pilot on Windows: an AI cursor clicks Calculator's buttons by itself and gets 42, then 56" width="400"> | <img src="assets/android-pilot.webp" alt="Pilot on Android, two real runs on a demo page: it scrolls and likes two posts, and it writes a comment and asks before posting it" width="330"> |
 | *"Pilot mode. Add 12 and 30."* Then: *"Now multiply 7 by 8."*<br>An AI cursor clicks it all. Nobody touches the mouse. | *"Scroll down to Sam's post and like it."*<br>It scrolls and taps by itself.<br>Before it posts a comment, it asks **Yes or No**. |
 
-**$0. Windows 10/11 and Android. No subscription, no account with us.**
+**$0. macOS, Windows 10/11, Linux, and Android. No subscription, no account with us.**
 
-[![Stars](https://img.shields.io/github/stars/codeWithNitish01/OpenUltron?style=social)](https://github.com/codeWithNitish01/OpenUltron/stargazers)
+[![Stars](https://img.shields.io/github/stars/NielHitesh001/OpenUltron?style=social)](https://github.com/NielHitesh001/OpenUltron/stargazers)
 [![License](https://img.shields.io/badge/license-Apache%202.0-green)](LICENSE)
 [![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6)](#on-your-pc-windows)
 [![Android](https://img.shields.io/badge/Android-test%20version%201.0.10-3DDC84)](#on-your-phone-android)
-[![Android downloads](https://img.shields.io/github/downloads/codeWithNitish01/OpenUltron/total?label=Android%20downloads&color=3DDC84)](https://github.com/codeWithNitish01/OpenUltron/releases)
+[![Android downloads](https://img.shields.io/github/downloads/NielHitesh001/OpenUltron/total?label=Android%20downloads&color=3DDC84)](https://github.com/NielHitesh001/OpenUltron/releases)
 [![Price](https://img.shields.io/badge/price-%240-brightgreen)](#is-it-really-free)
 
 **[⚡ Get it](#get-it)** · [What you can say](#what-you-can-say) · [All features](#everything-it-does) · [PC + phone together](#pc-and-phone-together) · [vs. Skydive](#pilot-vs-openai-skydive) · [Privacy](#privacy)
@@ -34,7 +34,7 @@
 
 | 💻 **PC (Windows 10/11)** | 📱 **Phone (Android)** |
 |---|---|
-| 1. Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and [Node.js 22.22+](https://nodejs.org) | 1. Download [`Ultron-1.0.10-test-arm64.apk`](https://github.com/codeWithNitish01/OpenUltron/releases/tag/android-v1.0.10-test) on your phone |
+| 1. Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and [Node.js 22.22+](https://nodejs.org) | 1. Download [`Ultron-1.0.10-test-arm64.apk`](https://github.com/NielHitesh001/OpenUltron/releases/tag/android-v1.0.10-test) on your phone |
 | 2. Clone the repo and [install it](#on-your-pc-windows) | 2. Open it and allow the install |
 | 3. Double-click **`Start Ultron.cmd`** | 3. Pick how it thinks: your PC, a free AI key, or Google Gemma on the phone itself |
 | 4. Say **"Ultron, what's the weather?"** | 4. Tap the orb and ask **"What's the weather in Pune?"** |
@@ -86,8 +86,8 @@ You can use either one alone. If you have both, [link them](#pc-and-phone-togeth
 
 - **Hands-free.** The "Ultron" wake word and speech-to-text run offline. Answers come back in a deep, metallic voice.
 - **Voice ID.** It learns your voice on your PC and ignores the ones it doesn't recognise, like the TV or a friend shouting "Ultron".
-- **Pilot.** It drives Windows apps and websites with its own red cursor, and reuses the windows and tabs you already have open. Press **Esc twice** or move the mouse to stop it.
-- **Instant commands.** Time, volume, media, brightness, lock and opening apps take about 0.1 s, with no AI call.
+- **Pilot.** It drives macOS and Windows apps and websites with Accessibility / UI Automation, and reuses the windows and tabs you already have open. Press **Esc twice** or move the mouse to stop it.
+- **Instant commands.** Time, volume, media, brightness, lock and opening apps take about 0.1 s, with no AI call (on macOS, Windows, and Linux).
 - **Your day.** Reminders, a morning brief, Google Calendar, and Gmail that reads and drafts but never sends.
 - **Vision mode.** Show your webcam a meal or a product and ask about it. Hold up an open palm to make Ultron stop talking.
 - **"What's on my screen?"** A model on your own PC looks and explains. The screenshot stays there.
@@ -118,7 +118,7 @@ You can use either one alone. If you have both, [link them](#pc-and-phone-togeth
 <img src="assets/android-screens.webp" alt="Ultron on Android: the humanoid look, a French menu translated by the camera, a remembered parking spot on a real Pixel 10, the free and paid AI keys, and linking to a PC" width="820">
 </div>
 
-<sub>**This is a test version.** It has run on real Xiaomi, Honor, Samsung, Motorola and Pixel phones. Pilot and the newest fixes still need more of them: [tell us how it goes on yours](https://github.com/codeWithNitish01/OpenUltron/issues/150). There's no Play Store or iPhone version yet.</sub>
+<sub>**This is a test version.** It has run on real Xiaomi, Honor, Samsung, Motorola and Pixel phones. Pilot and the newest fixes still need more of them: [tell us how it goes on yours](https://github.com/NielHitesh001/OpenUltron/issues/150). There's no Play Store or iPhone version yet.</sub>
 
 ---
 
@@ -155,7 +155,7 @@ The link runs over [Tailscale](https://tailscale.com), so only your own devices 
 You need **Windows 10/11**, [uv](https://docs.astral.sh/uv/getting-started/installation/), [Node.js 22.22+](https://nodejs.org) and a microphone.
 
 ```bash
-git clone https://github.com/codeWithNitish01/OpenUltron.git
+git clone https://github.com/NielHitesh001/OpenUltron.git
 cd OpenUltron
 uv sync --extra desktop --extra voice --extra ultron-desktop --extra browser
 cd frontend && npx -y npm@11.19.0 install && cd ..
@@ -169,7 +169,7 @@ Pilot looks at up to 8 screens per request. For a long job it stops and asks; sa
 
 ### On your phone (Android)
 
-1. On the phone, download `Ultron-1.0.10-test-arm64.apk` from the [release page](https://github.com/codeWithNitish01/OpenUltron/releases/tag/android-v1.0.10-test), open it and allow the install. It's a test version, so Android will warn you that it isn't from the Play Store.
+1. On the phone, download `Ultron-1.0.10-test-arm64.apk` from the [release page](https://github.com/NielHitesh001/OpenUltron/releases/tag/android-v1.0.10-test), open it and allow the install. It's a test version, so Android will warn you that it isn't from the Play Store.
 2. Choose how Ultron should think: **Link my PC**, **AI key** (free from OpenRouter, NVIDIA or Google), or **On this phone** (Gemma, best with 6 GB of memory or more). You can add the others later.
 3. Tap the orb and talk, or type. The camera button is on the left.
 4. For Pilot, tap the crosshair and allow **Ultron Pilot** in Android's Accessibility settings. It switches itself off after 5 quiet minutes and when the phone locks.
@@ -219,7 +219,7 @@ Full write-up: [SECURITY-ASSESSMENT.md](SECURITY-ASSESSMENT.md). Found a vulnera
 
 | | |
 |---|---|
-| OS | Windows 10/11 for Pilot and most PC control (opening apps by name also works on macOS and Linux). The desktop orb runs on Windows and Linux. The server, CLI and HUD also run on macOS. |
+| OS | macOS (Apple Silicon & Intel), Windows 10/11, and Linux. Pilot Mode, desktop control, app tracking, local Vision/Windows OCR, and the menu-bar/tray voice app work natively on macOS and Windows. |
 | Python | 3.11 – 3.13 |
 | [uv](https://docs.astral.sh/uv/getting-started/installation/) | Python package manager |
 | [Node.js](https://nodejs.org) 22.22+ | HUD frontend + OmniRoute |
@@ -232,7 +232,7 @@ Full write-up: [SECURITY-ASSESSMENT.md](SECURITY-ASSESSMENT.md). Found a vulnera
 > For a non-interactive / agent-driven setup checklist, see [`docs/getting-started/voice-assistant.md`](docs/getting-started/voice-assistant.md).
 
 ```bash
-git clone https://github.com/codeWithNitish01/OpenUltron.git
+git clone https://github.com/NielHitesh001/OpenUltron.git
 cd OpenUltron
 uv sync --extra desktop --extra voice --extra ultron-desktop --extra browser --group desktop-native
 cd frontend && npx -y npm@11.19.0 install && cd ..
@@ -362,6 +362,16 @@ default_model = "ultron-free"
 
 ## 6. Run it
 
+**macOS (double-clickable launcher or menu-bar app):**
+
+Double-click **`Start Ultron.command`** to start the API server and browser HUD (`http://localhost:5173/ultron`), or run the menu-bar voice assistant directly:
+
+```bash
+.venv/bin/python -m ultron.ultron_desktop --open
+```
+
+For macOS **Pilot Mode** / desktop control, grant your terminal/Python Accessibility permission in **System Settings → Privacy & Security → Accessibility**.
+
 **Windows (desktop app with the orb):**
 
 ```powershell
@@ -436,7 +446,7 @@ Logs: `~/.openjarvis/desktop.log` (orb) and `~/.openjarvis/server.log` (server).
 
 **Is it safe to leave on?** With Voice ID on, it answers only voices it recognises as yours. It stops when you press Esc twice or touch the mouse, and switches Pilot off after 5 quiet minutes. It still clicks real buttons, so watch it the first few times.
 
-**Does Pilot work on macOS or Linux?** Not yet. It uses Windows UI Automation. A port is the most wanted contribution.
+**Does Pilot work on macOS or Linux?** Pilot works natively on **macOS** (Accessibility `AXUIElement` + Quartz `CGEvent` + Apple Vision OCR) and **Windows** (UI Automation). A Linux desktop control port is welcome.
 
 <a id="is-it-really-free"></a>
 **Is it really free?** Yes. NVIDIA and OpenRouter both offer free, rate-limited tiers, and Ollama is free and fully local. You never need a credit card to run Ultron. Pilot uses the same free key as the assistant, so there's no extra account.
@@ -460,11 +470,12 @@ uv sync --extra dev
 uv run pytest tests/ -q
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Most wanted: **testing the Android app on real phones** ([checklist](https://github.com/codeWithNitish01/OpenUltron/issues/150#issuecomment-7962760645)), **Pilot on macOS/Linux**, more instant commands, new wake-word variants, translations, new voices.
+See [CONTRIBUTING.md](CONTRIBUTING.md). Most wanted: **testing the Android app on real phones** ([checklist](https://github.com/NielHitesh001/OpenUltron/issues/150#issuecomment-7962760645)), **Pilot on macOS/Linux**, more instant commands, new wake-word variants, translations, new voices.
 
 ## Roadmap
 
-- [x] Pilot mode: Ultron drives your Windows PC
+- [x] Pilot mode: Ultron drives your macOS and Windows PC
+- [x] macOS native support (`Start Ultron.command`, menu-bar app, Accessibility Pilot, Apple Vision OCR)
 - [x] Ultron for Android, with Pilot on the phone (test version)
 - [ ] "Hey Ultron" on Android while the app is closed
 - [ ] Contacts and calendar on Android
@@ -472,7 +483,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Most wanted: **testing the Android app o
 - [ ] One-click Windows installer
 - [ ] Pilot on macOS and Linux
 - [x] Linux desktop orb
-- [ ] macOS desktop orb
+- [x] macOS desktop menu-bar app
 - [ ] Custom wake words from the settings drawer
 - [ ] More free providers in the default OmniRoute combo
 
@@ -482,48 +493,15 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Most wanted: **testing the Android app o
 
 ### If you want AI that works for you and not a subscription, give it a ⭐
 
-[![Star History](https://api.star-history.com/svg?repos=codeWithNitish01/OpenUltron&type=Date)](https://star-history.com/#codeWithNitish01/OpenUltron&Date)
+[![Star History](https://api.star-history.com/svg?repos=NielHitesh001/OpenUltron&type=Date)](https://star-history.com/#NielHitesh001/OpenUltron&Date)
 
 </div>
 
 ---
 
-## Also from this maker
+## Maintained by Niel Hitesh
 
-**[HookDNA](https://github.com/codeWithNitish01/HookDNA)**: finds out which hooks work on your Shorts, Reels or TikTok channel, then plans your next week of videos around them. Free, open source and runs on your own computer. [Try it in your browser](https://codewithnitish01.github.io/HookDNA/?demo).
-
----
-
-## Support Ultron
-
-Ultron is free and always will be. If it saves you time, a ⭐ on GitHub helps others find it, and a cup of coffee (or chai, tea, café…) keeps its one human building it.
-
-<div align="center">
-
-| From India · UPI | Outside India · USDT (ERC-20) |
-| :---: | :---: |
-| <img src="assets/donate-upi.png" alt="UPI QR code" width="180"> | <img src="assets/donate-usdt-erc20.png" alt="QR code for the USDT (ERC-20) donation address" width="180"> |
-| `openultron@ybl` · scan with any UPI app | `0x0FCC9898c5b9a3AC2961a05bAcd983405F3Bc584` |
-
-</div>
-
-> **Send only USDT or ETH on the Ethereum network (ERC-20) to the crypto address.** Tokens sent on another network (Tron/TRC-20, BNB Chain/BEP-20, and so on) can't be recovered.
-
-### Early access for supporters
-
-Pilot mode and everything else in this README are free for everyone. Future features may reach supporters first, then turn free for everyone about six weeks later, by itself. Nothing that works today will ever be locked.
-
-1. Support Ultron any way above (or with GitHub Sponsors, coming soon).
-2. Email **ultron.supporters@gmail.com** with the name you'd like on your key and how you supported (the UPI note or the transaction ID).
-3. Paste the key you get back into **Settings → Supporter**.
-
-A one-time chai of $9 / ₹499 or more gets a lifetime key. The key is checked offline: no account, no tracking.
-
-### Hall of fame
-
-The people who keep Ultron going. Supported it? Put your name (or handle) in the UPI note, or say hi in [Discussions](https://github.com/codeWithNitish01/OpenUltron/discussions), and you'll be listed here. Nothing is listed without your OK.
-
-- *Your name could be first.* ✨
+Open Ultron is maintained by **Niel Hitesh** ([@NielHitesh001](https://github.com/NielHitesh001)). If you find it useful, star the repository or open an issue/PR on GitHub.
 
 ---
 

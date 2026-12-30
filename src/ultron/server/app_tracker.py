@@ -1,4 +1,4 @@
-"""Windows app-usage tracker for Ultron ("what apps did I use today?").
+"""App-usage tracker for Ultron ("what apps did I use today?").
 
 Every 5 s, records which app is in the foreground, unless the user has been
 idle for 2+ minutes. Only app names are stored (never window titles: they can
@@ -62,6 +62,15 @@ _NAMES = {
     "photoshop": "Photoshop",
     "afterfx": "After Effects",
     "premiere": "Premiere Pro",
+    "google chrome": "Google Chrome",
+    "safari": "Safari",
+    "finder": "Finder",
+    "iterm2": "iTerm2",
+    "terminal": "Terminal",
+    "system settings": "System Settings",
+    "activity monitor": "Activity Monitor",
+    "preview": "Preview",
+    "notes": "Notes",
 }
 _IGNORE = {
     "lockapp",
@@ -69,6 +78,12 @@ _IGNORE = {
     "shellexperiencehost",
     "startmenuexperiencehost",
     "applicationframehost",
+    "loginwindow",
+    "screensaverengine",
+    "windowmanager",
+    "controlcenter",
+    "notificationcenter",
+    "dock",
 }
 
 _started = False
@@ -88,6 +103,30 @@ def _db() -> sqlite3.Connection:
 def _foreground_app() -> str | None:
     """Friendly name of the foreground app, or None if idle/locked/unknown."""
     import ctypes
+
+    if not hasattr(ctypes, "windll"):
+        if sys.platform == "darwin":
+            try:
+                import AppKit
+                import Quartz
+
+                idle = Quartz.CGEventSourceSecondsSinceLastEventType(
+                    Quartz.kCGEventSourceStateHIDSystemState,
+                    Quartz.kCGAnyInputEventType,
+                )
+                if idle > IDLE_LIMIT_S:
+                    return None
+                front = AppKit.NSWorkspace.sharedWorkspace().frontmostApplication()
+                if front is None:
+                    return None
+                raw = (front.localizedName() or "").strip()
+                if not raw or raw.lower() in _IGNORE:
+                    return None
+                return _NAMES.get(raw.lower(), raw)
+            except Exception:
+                return None
+        return None
+
     import ctypes.wintypes as w
 
     import psutil
@@ -135,10 +174,14 @@ def _loop() -> None:
 
 
 def start() -> None:
-    """Start the background sampler once (Windows only)."""
+    """Start the background sampler once (Windows and macOS)."""
+    import ctypes
+
     global _started
     with _lock:
-        if _started or sys.platform != "win32":
+        if _started or (
+            sys.platform not in ("win32", "darwin") and not hasattr(ctypes, "windll")
+        ):
             return
         _started = True
     threading.Thread(target=_loop, name="ultron-app-tracker", daemon=True).start()

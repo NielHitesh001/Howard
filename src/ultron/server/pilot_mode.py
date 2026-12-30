@@ -18,6 +18,7 @@ import logging
 import os
 import queue
 import re
+import sys
 import threading
 import time
 from typing import Any
@@ -136,6 +137,25 @@ class _Stop:
         threading.Thread(target=self._watch, daemon=True, name="pilot-esc").start()
 
     def _watch(self) -> None:
+        if not hasattr(ctypes, "windll"):
+            if sys.platform == "darwin":
+                from ultron.server import _macos_desktop
+
+                presses: list[float] = []
+                was_down = False
+                while not self._done.is_set():
+                    try:
+                        held = _macos_desktop.esc_down()
+                    except Exception:
+                        return
+                    now = time.time()
+                    if held and not was_down and now > self.quiet_until:
+                        presses = [t for t in presses if now - t < 1.0] + [now]
+                        if len(presses) >= 2:
+                            self.why = "You pressed Esc twice, so I stopped."
+                    was_down = held
+                    time.sleep(0.025)
+            return
         user32 = ctypes.windll.user32
         presses: list[float] = []
         was_down = False
@@ -171,6 +191,12 @@ class _Stop:
 
 
 def _cursor_pos() -> tuple[int, int]:
+    if not hasattr(ctypes, "windll"):
+        if sys.platform == "darwin":
+            from ultron.server import _macos_desktop
+
+            return _macos_desktop.cursor_pos()
+        return 0, 0
     pt = (ctypes.c_long * 2)()
     ctypes.windll.user32.GetCursorPos(pt)
     return pt[0], pt[1]
@@ -578,7 +604,8 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
         # used to start before the try, so a failure there left _RUN held with no run
         # behind it and every later request answered "I'm already driving. Press Esc
         # twice" with no Esc to press (issue #250).
-        if hasattr(desktop_control, "CURSOR"):  # starts at the pointer
+        # Starts at the pointer (Windows layered cursor overlay only).
+        if hasattr(desktop_control, "CURSOR") and hasattr(ctypes, "windll"):
             try:
                 from ultron import pilot_cursor
 

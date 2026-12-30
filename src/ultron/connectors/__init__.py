@@ -142,3 +142,8 @@ try:
     import ultron.connectors.news_rss  # noqa: F401
 except ImportError:
     pass
+
+try:
+    import ultron.connectors.local_projects  # noqa: F401
+except ImportError:
+    pass

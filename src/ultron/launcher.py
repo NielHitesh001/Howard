@@ -59,7 +59,7 @@ TARGET_NAME = "Start Ultron.cmd"
 # the shortcut is written by asking Windows to write it: CLSID_ShellLink's IShellLinkW
 # plus IPersistFile, the interfaces Explorer itself uses, called through ctypes (always
 # there) so no extra has to be installed. Paths and names are handed over as UTF-16, so
-# a profile called José or नितीश or Łukasz keeps its name: VBScript's cscript read the
+# a profile called José or आरव or Łukasz keeps its name: VBScript's cscript read the
 # script as ANSI and could not.
 SHORTCUT_DESCRIPTION = (
     "Start Ultron: the tray icon, the floating orb and the Ultron window"
@@ -582,7 +582,7 @@ def _query(ptr: ctypes.c_void_p, iid: str) -> ctypes.c_void_p:
 def _com_save_link(lnk: Path, target: Path, workdir: Path) -> None:
     """Write `lnk` through IShellLinkW + IPersistFile, the way Explorer does.
 
-    Every string goes over as UTF-16, which is why a profile called José, नितीश or
+    Every string goes over as UTF-16, which is why a profile called José, आरव or
     Łukasz lands in the shortcut exactly as Windows spells it: the VBScript this
     replaces went through cscript's ANSI reading of its own file and lost those names.
     """

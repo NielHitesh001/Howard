@@ -83,6 +83,160 @@ export function firstClause(text: string): string {
  *  set in Settings, which stays the limit for one that sounds unfinished. */
 export const finishedPauseMs = (pauseMs: number): number => Math.max(500, pauseMs * 0.4);
 
+/** True when an utterance explicitly trails on a connector, filler, comma, or ellipsis. */
+export function isUnfinishedUtterance(text: string): boolean {
+  const t = text.trim();
+  if (!t) return false;
+  return /[,;:\-–—]$/.test(t) || /(\.\.\.|…)["”'’»」]?$/.test(t) || UNFINISHED.test(t);
+}
+
+/** Extended ceiling when a spoken utterance does not yet read as finished (e.g. mid-sentence
+ *  thinking pause). Bounded at <= 4.5 s so long pauses still terminate deterministically. */
+export const unfinishedPauseMs = (pauseMs: number): number =>
+  Math.min(4500, Math.max(pauseMs + 800, Math.round(pauseMs * 1.6)));
+
+/** Silence cutoff for Whisper mode:
+ *  - Resolved & soundsFinished() === true -> fast finishedPauseMs (e.g. 640 ms at 1600 ms)
+ *  - Resolved & soundsFinished() === false (or draft still transcribing) -> extended unfinishedPauseMs */
+export function whisperCutoffMs(
+  pauseMs: number,
+  draft: { resolved?: boolean; finished: boolean } | null,
+): number {
+  if (draft?.resolved) {
+    return draft.finished ? finishedPauseMs(pauseMs) : unfinishedPauseMs(pauseMs);
+  }
+  return unfinishedPauseMs(pauseMs);
+}
+
+/** Silence cutoff for Browser SpeechRecognition mode (which often omits punctuation on complete phrases):
+ *  - Final & punctuated complete -> finishedPauseMs
+ *  - Dangling connector/filler/ellipsis -> unfinishedPauseMs
+ *  - Otherwise -> pauseMs */
+export function browserCutoffMs(
+  pauseMs: number,
+  liveText: string,
+  isFinal: boolean,
+): number {
+  if (isFinal && soundsFinished(liveText)) return finishedPauseMs(pauseMs);
+  if (isUnfinishedUtterance(liveText)) return unfinishedPauseMs(pauseMs);
+  return pauseMs;
+}
+
+export const VAD_ONSET_MS = 120;
+export const VAD_PRE_ROLL_S = 0.5;
+
+// Sensitivity 1 (Noisy room) .. 5 (Quiet room): adaptive SNR multipliers over rolling noise floor,
+// paired with low hardware-zero guards so quiet trailing speech (~0.015 RMS) stays above sustain.
+const ONSET_MULT = [4.5, 3.8, 3.2, 2.6, 2.2] as const;
+const MIN_ONSET = [0.022, 0.016, 0.011, 0.008, 0.005] as const;
+const SUSTAIN_MULT = [2.8, 2.4, 2.0, 1.8, 1.6] as const;
+const MIN_SUSTAIN = [0.009, 0.007, 0.0045, 0.0035, 0.0025] as const;
+
+export type VadState = {
+  floor: number;
+  aboveSince: number;
+  belowSince: number;
+  speech: boolean;
+  speechStart: number;
+  speechFrom: number;
+};
+
+export function createVadState(initialFloor = 0.003): VadState {
+  return {
+    floor: initialFloor,
+    aboveSince: 0,
+    belowSince: 0,
+    speech: false,
+    speechStart: 0,
+    speechFrom: 0,
+  };
+}
+
+export function vadThresholds(
+  floor: number,
+  sensitivity: number,
+): { onset: number; sustain: number } {
+  const idx = Math.max(0, Math.min(4, Math.round(sensitivity || 3) - 1));
+  return {
+    onset: Math.max(MIN_ONSET[idx], floor * ONSET_MULT[idx]),
+    sustain: Math.max(MIN_SUSTAIN[idx], floor * SUSTAIN_MULT[idx]),
+  };
+}
+
+export function updateVadFloor(v: VadState, micLevel: number, sensitivity: number): void {
+  const { onset } = vadThresholds(v.floor, sensitivity);
+  // Asymmetric rolling noise-floor tracker:
+  // - Drops quickly toward true ambient silence so an initial high estimate never sticks.
+  // - Drifts up slowly on steady room hum, but ONLY while below speech onset so loud
+  //   speech during the 120 ms onset window never inflates the noise floor.
+  if (micLevel < v.floor) {
+    v.floor = v.floor * 0.9 + Math.max(micLevel, 0.0008) * 0.1;
+  } else if (!v.speech && micLevel < onset) {
+    v.floor = v.floor * 0.985 + Math.min(micLevel, 0.04) * 0.015;
+  }
+}
+
+/** Peak 20 ms frame RMS across an utterance slice. */
+export function utterancePeakRms(samples: Float32Array, rate: number): number {
+  if (!samples.length) return 0;
+  const win = Math.max(1, Math.floor((rate || 16000) * 0.02));
+  let peak = 0;
+  for (let i = 0; i < samples.length; i += win) {
+    const end = Math.min(samples.length, i + win);
+    let sum = 0;
+    for (let j = i; j < end; j++) sum += samples[j] * samples[j];
+    const rms = Math.sqrt(sum / (end - i));
+    if (rms > peak) peak = rms;
+  }
+  return peak;
+}
+
+/** Whether a Browser SpeechRecognition utterance exceeded the adaptive sensitivity threshold. */
+export function passesBrowserSensitivity(
+  samples: Float32Array,
+  rate: number,
+  floor: number,
+  sensitivity: number,
+): boolean {
+  if (!samples.length) return true;
+  return utterancePeakRms(samples, rate) >= vadThresholds(floor, sensitivity).onset;
+}
+
+export function stepVad(
+  v: VadState,
+  micLevel: number,
+  tMs: number,
+  sensitivity: number,
+  ringPos = 0,
+  ringRate = 16000,
+): { voiced: boolean; startedSpeech: boolean; quietMs: number; threshold: number } {
+  const { onset, sustain } = vadThresholds(v.floor, sensitivity);
+  const threshold = v.speech ? sustain : onset;
+  updateVadFloor(v, micLevel, sensitivity);
+
+  if (micLevel > threshold) {
+    v.belowSince = 0;
+    if (!v.aboveSince) v.aboveSince = tMs;
+    let startedSpeech = false;
+    if (!v.speech && tMs - v.aboveSince > VAD_ONSET_MS) {
+      v.speech = true;
+      v.speechStart = tMs;
+      v.speechFrom = Math.max(0, ringPos - ringRate * VAD_PRE_ROLL_S);
+      startedSpeech = true;
+    }
+    return { voiced: true, startedSpeech, quietMs: 0, threshold };
+  }
+
+  v.aboveSince = 0;
+  if (!v.belowSince) v.belowSince = tMs;
+  return {
+    voiced: false,
+    startedSpeech: false,
+    quietMs: v.speech ? tMs - v.belowSince : 0,
+    threshold,
+  };
+}
+
 /** Runs one job at a time. `run` starts at once when nothing is running, and otherwise
  *  waits its turn; check `busy` first for a job that isn't worth queueing. */
 export function oneAtATime() {

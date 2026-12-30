@@ -56,6 +56,8 @@ class _Blend(ctypes.Structure):
 
 def start() -> None:
     """Start the overlay thread once; it shows itself only while Pilot works."""
+    if not hasattr(ctypes, "windll"):
+        return
     global _thread
     if _thread is None or not _thread.is_alive():
         _thread = threading.Thread(target=_run, daemon=True, name="pilot-cursor")

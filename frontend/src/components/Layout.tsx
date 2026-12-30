@@ -4,20 +4,48 @@ import { ApprovalBell } from './ApprovalBell';
 import { Sidebar } from './Sidebar/Sidebar';
 import { SystemPulse } from './SystemPulse';
 import { useAppStore } from '../lib/store';
-import { checkHealth } from '../lib/api';
+import { checkHealth, fetchModels, fetchServerInfo } from '../lib/api';
 
 export function Layout() {
   const sidebarOpen = useAppStore((s) => s.sidebarOpen);
   const [apiReachable, setApiReachable] = useState<boolean | null>(null);
 
   useEffect(() => {
-    const check = () => checkHealth().then(setApiReachable);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let cancelled = false;
+    const loadModelsIfEmpty = () => {
+      if (useAppStore.getState().models.length === 0) {
+        fetchModels()
+          .then((m) => {
+            if (!cancelled) useAppStore.getState().setModels(m);
+          })
+          .catch(() => {});
+        fetchServerInfo()
+          .then((info) => {
+            if (!cancelled) useAppStore.getState().setServerInfo(info);
+          })
+          .catch(() => {});
+      }
+    };
+    const schedule = (ok: boolean) => {
+      if (cancelled) return;
+      timer = setTimeout(check, ok ? 30000 : 3000);
+    };
+    const check = () => {
+      clearTimeout(timer);
+      checkHealth().then((ok) => {
+        if (cancelled) return;
+        setApiReachable(ok);
+        if (ok) loadModelsIfEmpty();
+        schedule(ok);
+      });
+    };
     check();
-    const interval = setInterval(check, 30000);
     const onFocus = () => check();
     window.addEventListener('focus', onFocus);
     return () => {
-      clearInterval(interval);
+      cancelled = true;
+      clearTimeout(timer);
       window.removeEventListener('focus', onFocus);
     };
   }, []);

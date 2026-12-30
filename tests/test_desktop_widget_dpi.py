@@ -24,7 +24,8 @@ def test_label_font_is_in_pixels(dpi):
 
 
 def test_label_matches_original_look_at_100_percent():
-    assert ultron_desktop.widget_label_font(96) == ("Segoe UI", -20, "bold")
+    family = "Helvetica Neue" if ultron_desktop.IS_MAC else "Segoe UI"
+    assert ultron_desktop.widget_label_font(96) == (family, -20, "bold")
 
 
 @pytest.mark.parametrize("dpi", DPIS)

@@ -104,6 +104,10 @@ export default defineConfig({
     // serves. A hard 5173 here would silently serve a second, stale HUD when the
     // published one is elsewhere.
     port: hudPort ?? 5173,
+    headers: {
+      // Allow sandboxed iframes (/sentinel, /vision-tracker) to load vendored local ES modules & GLB.
+      'Access-Control-Allow-Origin': '*',
+    },
     proxy: {
       // ws: true is required for the /v1/agents/events WebSocket. Without it
       // Vite proxies the HTTP request but not the upgrade, so the socket never

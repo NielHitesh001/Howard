@@ -28,6 +28,13 @@ logger = logging.getLogger(__name__)
 
 _DEFAULT_TOOLS = frozenset({"think", "calculator", "web_search"})
 
+_EMBED_MARKERS = ("embed", "bge-", "all-minilm", "e5-", "paraphrase-", "rerank")
+
+
+def _is_embed_only_model(model_id: str) -> bool:
+    low = model_id.lower()
+    return any(marker in low for marker in _EMBED_MARKERS)
+
 
 def _resolve_server_cors_origins(configured: object) -> list[str]:
     """Resolve server CORS origins with environment taking precedence."""
@@ -187,6 +194,60 @@ def _resolve_server_model(
     return available[0] if available else ""
 
 
+def _ensure_local_omniroute() -> None:
+    """Start OmniRoute in the background when installed and using the local default."""
+    if (
+        os.environ.get("PYTEST_CURRENT_TEST")
+        or os.environ.get("ULTRON_NO_AUTO_OMNIROUTE") == "1"
+    ):
+        return
+    if os.environ.get("ULTRON_PROVIDER", "").strip():
+        return
+    import socket
+    from urllib.parse import urlparse
+
+    url = urlparse(os.environ.get("OMNIROUTE_URL", "http://127.0.0.1:20128"))
+    if (
+        url.hostname not in ("127.0.0.1", "localhost", "::1")
+        or (url.port or 20128) != 20128
+    ):
+        return
+    try:
+        with socket.create_connection(("127.0.0.1", 20128), timeout=0.3):
+            return
+    except OSError:
+        pass
+    from ultron.first_run import find_omniroute_bin
+
+    omni = find_omniroute_bin()
+    if not omni:
+        return
+    import subprocess
+
+    log_path = get_config_dir() / "omniroute.log"
+    try:
+        get_config_dir().mkdir(parents=True, exist_ok=True)
+        env = {**os.environ, "OMNIROUTE_SERVER_HOST": "127.0.0.1"}
+        kwargs: dict = {}
+        if sys.platform == "win32":
+            kwargs["creationflags"] = (
+                subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
+            )
+        else:
+            kwargs["start_new_session"] = True
+        with open(log_path, "a", encoding="utf-8") as log_fh:
+            subprocess.Popen(
+                [omni, "serve", "--no-open", "--no-tray"],
+                stdout=log_fh,
+                stderr=log_fh,
+                env=env,
+                **kwargs,
+            )
+        logger.info("Started OmniRoute in background (log: %s)", log_path)
+    except OSError as exc:
+        logger.warning("Could not auto-start OmniRoute: %s", exc)
+
+
 def _load_cloud_env() -> None:
     """cloud-keys.env into the environment; what is already set there wins."""
     from ultron.core.paths import get_config_dir
@@ -250,6 +311,7 @@ def serve(
     # The launchers load cloud-keys.env; a plain `ultron serve` must too, or the
     # provider and router chosen there are ignored.
     _load_cloud_env()
+    _ensure_local_omniroute()
 
     # Tool credentials saved through the browser UI live in the Ultron
     # credential store. Restore them before engines and tools are constructed
@@ -257,6 +319,10 @@ def serve(
     inject_credentials()
 
     config = load_config()
+    if not os.environ.get("OLLAMA_HOST", "").strip():
+        ollama_cfg_host = getattr(getattr(config.engine, "ollama", None), "host", "")
+        if ollama_cfg_host:
+            os.environ["OLLAMA_HOST"] = str(ollama_cfg_host).strip()
 
     # Resolve host/port from CLI args or config
     bind_host = host or config.server.host
@@ -396,6 +462,45 @@ def serve(
             "For MLX: start the MLX OpenAI-compatible server on the configured host."
         )
         sys.exit(1)
+
+    if not os.environ.get("OMNIROUTE_LOCAL_FALLBACK", "").strip():
+        ollama_chat_models = [
+            m for m in all_models.get("ollama", []) if m and not _is_embed_only_model(m)
+        ]
+        default_cfg_model = getattr(config.intelligence, "default_model", "")
+        saved_local = ""
+        try:
+            from pathlib import Path as _Path
+            import json as _json
+
+            _desktop_cfg = _Path.home() / ".openjarvis" / "desktop.json"
+            if _desktop_cfg.is_file():
+                _data = _json.loads(_desktop_cfg.read_text(encoding="utf-8"))
+                if isinstance(_data, dict):
+                    saved_local = str(_data.get("local_model") or "").strip()
+        except Exception:
+            saved_local = ""
+        if saved_local and saved_local in ollama_chat_models:
+            local_fallback = saved_local
+        elif "qwen3.5:4b" in ollama_chat_models:
+            local_fallback = "qwen3.5:4b"
+        elif "qwen3.5:4b:latest" in ollama_chat_models:
+            local_fallback = "qwen3.5:4b:latest"
+        elif "qwen3.5:2b" in ollama_chat_models:
+            local_fallback = "qwen3.5:2b"
+        elif "qwen3.5:2b:latest" in ollama_chat_models:
+            local_fallback = "qwen3.5:2b:latest"
+        elif model_name in ollama_chat_models:
+            local_fallback = model_name
+        elif default_cfg_model in ollama_chat_models:
+            local_fallback = default_cfg_model
+        elif ollama_chat_models:
+            local_fallback = ollama_chat_models[0]
+        else:
+            local_fallback = ""
+        if local_fallback:
+            os.environ["OMNIROUTE_LOCAL_FALLBACK"] = local_fallback
+            os.environ.setdefault("ULTRON_VISION_MODEL", local_fallback)
 
     # Set up the memory backend before resolving agent and channel tools so
     # storage/retrieval tools receive a live backend. ``context_from_memory``

@@ -1,0 +1,13 @@
+# Binary assets (no line-ending normalization or text diffs)
+*.glb binary
+*.gltf binary
+*.wasm binary
+*.task binary
+*.tflite binary
+*.icns binary
+*.ico binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+# Ollama sidecar binaries are NOT committed to git; run:
+#   frontend/src-tauri/scripts/download-ollama.sh

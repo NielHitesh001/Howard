@@ -14,7 +14,7 @@ readme = "README.md"
 requires-python = ">=3.11,<3.14"
 license = {text = "Apache-2.0"}
 authors = [
-    {name = "Nitish"},
+    {name = "Niel Hitesh"},
 ]
 classifiers = [
     "Development Status :: 3 - Alpha",
@@ -231,6 +231,11 @@ docs = [
 ultron = "ultron.cli:main"
 openjarvis-eval = "ultron.evals.cli:main"
 
+[project.urls]
+Homepage = "https://github.com/NielHitesh001/OpenUltron"
+Repository = "https://github.com/NielHitesh001/OpenUltron"
+Issues = "https://github.com/NielHitesh001/OpenUltron/issues"
+
 # Version is derived from git tags by hatch-vcs (see #526). For source/editable
 # checkouts this yields the true `git describe` version (e.g. 1.0.3.dev109+g<sha>)
 # rather than a stale static string. CI release builds override this with
@@ -324,7 +329,7 @@ select = ["E", "F", "I", "W"]
 # prompt strings, regexes and colour tables.
 "src/ultron/ultron_desktop.py" = ["E501"]
 "src/ultron/ultron_voice.py" = ["E501"]
-"src/ultron/server/{ultron_brain,assistant_tools,bugbounty,pc_control,browser_control,desktop_control,ultron_safety,app_tracker}.py" = ["E501"]
+"src/ultron/server/{ultron_brain,assistant_tools,bugbounty,pc_control,browser_control,desktop_control,_macos_desktop,screen_text,ultron_safety,app_tracker}.py" = ["E501"]
 "src/ultron/agents/ultron.py" = ["E501"]
 "src/ultron/channels/telegram.py" = ["E501"]
 "src/ultron/engine/openai_compat_engines.py" = ["E501"]

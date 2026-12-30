@@ -7,6 +7,7 @@ import inspect
 import io
 import json
 import logging
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -1050,18 +1051,24 @@ async def transcribe_speech(request: Request):
     language = form.get("language")
 
     from ultron import voice_id
+    from ultron.server import voice_telemetry
 
+    voice_id_ms = 0.0
     if voice_id.active():  # learned the owner's voice: ignore anyone else
         from faster_whisper.audio import decode_audio
 
+        vid_t0 = time.perf_counter()
         clip = await asyncio.to_thread(decode_audio, io.BytesIO(audio_bytes))
-        if not await asyncio.to_thread(voice_id.is_owner, clip):
+        owner_ok = await asyncio.to_thread(voice_id.is_owner, clip)
+        voice_id_ms = (time.perf_counter() - vid_t0) * 1000
+        if not owner_ok:
             return {"text": "", "ignored": "not the owner's voice"}
 
     # Detect format from filename
     filename = getattr(audio_file, "filename", "audio.wav")
     ext = filename.rsplit(".", 1)[-1] if "." in filename else "wav"
 
+    stt_t0 = time.perf_counter()
     try:
         result = await asyncio.to_thread(
             backend.transcribe,
@@ -1075,12 +1082,23 @@ async def transcribe_speech(request: Request):
             status_code=500,
             detail=f"Speech transcription failed: {exc}",
         ) from exc
+    stt_ms = round((time.perf_counter() - stt_t0) * 1000, 1)
+    voice_telemetry.record_stt(
+        stt_ms=stt_ms,
+        voice_id_ms=voice_id_ms,
+        audio_duration_s=result.duration_seconds or 0.0,
+        backend=getattr(backend, "backend_id", ""),
+        model_size=getattr(backend, "_model_size", ""),
+        text=result.text or "",
+    )
 
     return {
         "text": result.text,
         "language": result.language,
         "confidence": result.confidence,
         "duration_seconds": result.duration_seconds,
+        "stt_ms": stt_ms,
+        "voice_id_ms": round(voice_id_ms, 1),
     }
 
 
@@ -1161,6 +1179,81 @@ async def _resolve_tts_backend(request: Request):
     return backend
 
 
+async def preload_tts_on_startup(
+    app: Any, *, force: bool = False
+) -> Optional[asyncio.Task]:
+    """Preload and warm the configured TTS backend in the background at server startup.
+
+    Uses ``app.state.tts_resolution_task`` so an early synthesis request joins
+    the in-flight preload rather than loading a second model copy. Skipped
+    automatically under pytest unless ``force=True``.
+    """
+    import os
+
+    if not force and (
+        "PYTEST_CURRENT_TEST" in os.environ
+        or os.environ.get("ULTRON_PRELOAD_TTS", "1") == "0"
+    ):
+        return None
+    if getattr(app.state, "tts_resolved", False):
+        return None
+    existing = getattr(app.state, "tts_resolution_task", None)
+    if existing is not None:
+        return existing
+
+    def _discover_and_warm():
+        from ultron.speech._tts_discovery import (
+            default_voice_for,
+            get_tts_backend,
+            voice_preferences,
+        )
+
+        t0 = time.perf_counter()
+        config = getattr(app.state, "config", None)
+        if config is None:
+            from ultron.core.config import load_config
+
+            config = load_config()
+        preferred, voice_id, _ = voice_preferences(config)
+        backend = get_tts_backend(preferred)
+        if backend is not None:
+            active = getattr(backend, "backend_id", "")
+            warm_voice = (
+                voice_id
+                if (voice_id and active == preferred)
+                else default_voice_for(active)
+            )
+            warm_fn = getattr(backend, "warmup", None)
+            if callable(warm_fn):
+                warm_fn(warm_voice)
+            elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
+            app.state.tts_backend = backend
+            app.state.tts_resolved = True
+            app.state.tts_preloaded = True
+            app.state.tts_preload_ms = elapsed_ms
+            logger.info(
+                "[voice-timing] stage=tts_preload backend=%s voice=%s preload_ms=%.1f",
+                active,
+                warm_voice,
+                elapsed_ms,
+            )
+        return backend
+
+    async def _runner():
+        try:
+            return await asyncio.to_thread(_discover_and_warm)
+        except Exception as exc:
+            logger.warning("TTS startup preload failed: %s", exc)
+            return None
+        finally:
+            if getattr(app.state, "tts_resolution_task", None) is task:
+                app.state.tts_resolution_task = None
+
+    task = asyncio.create_task(_runner())
+    app.state.tts_resolution_task = task
+    return task
+
+
 def _tts_voice_and_speed(request: Request, backend) -> tuple[str, float]:
     """Resolve the voice ID and speed to use with *backend*.
 
@@ -1193,6 +1286,9 @@ async def synthesize_speech(request: Request, body: SpeechSynthesizeRequest):
             detail=f"Text exceeds {_MAX_TTS_CHARS} characters",
         )
 
+    from ultron.server import voice_telemetry
+
+    tts_t0 = time.perf_counter()
     backend = await _resolve_tts_backend(request)
     if backend is None:
         raise HTTPException(
@@ -1216,6 +1312,13 @@ async def synthesize_speech(request: Request, body: SpeechSynthesizeRequest):
     except Exception as exc:
         logger.exception("Speech synthesis failed")
         raise HTTPException(status_code=500, detail="Speech synthesis failed") from exc
+    tts_ms = round((time.perf_counter() - tts_t0) * 1000, 1)
+    voice_telemetry.record_tts(
+        engine=getattr(backend, "backend_id", "tts"),
+        tts_ms=tts_ms,
+        chars=len(text),
+        voice_id=result.voice_id or voice_id,
+    )
 
     return Response(
         content=result.audio,
@@ -1223,6 +1326,7 @@ async def synthesize_speech(request: Request, body: SpeechSynthesizeRequest):
         headers={
             "X-Voice-Id": result.voice_id or voice_id,
             "X-Sample-Rate": str(result.sample_rate),
+            "X-TTS-Ms": str(tts_ms),
         },
     )
 
@@ -1240,6 +1344,8 @@ async def tts_health(request: Request):
         "backend": getattr(backend, "backend_id", ""),
         "voice_id": voice_id,
         "speed": speed,
+        "preloaded": bool(getattr(request.app.state, "tts_preloaded", False)),
+        "preload_ms": getattr(request.app.state, "tts_preload_ms", None),
     }
 
 

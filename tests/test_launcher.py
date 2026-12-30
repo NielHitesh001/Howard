@@ -797,7 +797,7 @@ def test_the_shortcut_starts_the_console_script_in_its_own_folder(profile, writt
     assert told["workdir"] == launcher.ROOT
 
 
-@pytest.mark.parametrize("name", ["José", "नितीश", "Łukasz"])
+@pytest.mark.parametrize("name", ["José", "आरव", "Łukasz"])
 def test_a_profile_called_anything_is_written_as_it_is(
     name, tmp_path, monkeypatch, com
 ):

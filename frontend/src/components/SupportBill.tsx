@@ -1,15 +1,11 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { X } from 'lucide-react';
-import { errorText, saveQr } from '../lib/brain';
-import { onNativePhone, onPhone } from '../lib/phone';
 import type { Bill } from '../lib/supportStats';
 
-// Tips: UPI in India, USDT (ERC-20) everywhere else. No link that opens a UPI app: PhonePe declines payments to a person that start from one.
-const UPI = 'openultron@ybl';
-const USDT = '0x0FCC9898c5b9a3AC2961a05bAcd983405F3Bc584';
+const REPO_URL = 'https://github.com/NielHitesh001/OpenUltron';
 export const WAYS = {
-  upi: { sign: '₹', tips: ['51', '201', '501', '1,001'], cups: ['a chai', 'चाय', 'a coffee', 'কফি', 'चहा', 'காபி', 'ચા', 'టీ'], id: UPI, idName: 'UPI ID', other: 'Outside India? Tip with crypto', qr: '/support/upi.png', alt: 'UPI QR code' },
-  usdt: { sign: '$', tips: ['3', '10', '25', '50'], cups: ['a coffee', 'un café', 'ein Kaffee', 'コーヒー', 'un caffè', '커피', 'кофе', '咖啡', 'قهوة'], id: USDT, idName: 'address', other: 'In India? Tip with UPI', qr: '/support/usdt-erc20.png', alt: 'QR code for the USDT (ERC-20) address' },
+  upi: { sign: '₹', tips: ['51', '201', '501', '1,001'], cups: ['a chai', 'चाय', 'a coffee', 'কফি', 'चहा', 'காபி', 'ચા', 'టీ'], id: REPO_URL, idName: 'GitHub link', other: 'Switch to USD view' },
+  usdt: { sign: '$', tips: ['3', '10', '25', '50'], cups: ['a coffee', 'un café', 'ein Kaffee', 'コーヒー', 'un caffè', '커피', 'кофе', '咖啡', 'قهوة'], id: REPO_URL, idName: 'GitHub link', other: 'Switch to INR view' },
 };
 const FOR = ['', 'a lunch', 'a dinner', 'a big help'];
 // The smallest tip is one cup, in the words of the people who see it (cups above).
@@ -28,7 +24,7 @@ export function SupportBill({ bill, onClose, children }: { bill: Bill; onClose: 
     return () => clearInterval(id);
   }, []);
   const tip = way.tips[pick] ? way.sign + way.tips[pick] : ''; // '' = any amount
-  const type = tip ? `type ${tip}` : 'type any amount: every tip helps';
+  void tip;
   const row = ([name, n]: [string, string]) => (
     <div key={name}>
       <dt>{name}</dt>
@@ -62,22 +58,15 @@ export function SupportBill({ bill, onClose, children }: { bill: Bill; onClose: 
             ))}
           </div>
           <div className="jv-pay">
-            <img src={way.qr} alt={way.alt} />
             <div>
-              <b>Made by Nitish, in India</b>
+              <b>Made by Niel Hitesh</b>
               <p role="status">
                 {said ||
-                  (by === 'usdt'
-                    ? `Send ${way.tips[pick] ?? 'any amount of'} USDT on the Ethereum (ERC-20) network.`
-                    : onPhone()
-                      ? `Save the QR code, pick it from the gallery in your UPI app, and ${type}.`
-                      : `Scan with any UPI app and ${type}.`)}
+                  'Open Ultron is free and open source. Star the repo or share feedback on GitHub!'}
               </p>
-              {by === 'upi' && onNativePhone() && (
-                <button className="jv-reset jv-go" onClick={() => void saveQr().then(() => setSaid(`Saved to your gallery. In your UPI app, ${type}.`)).catch((e) => setSaid(errorText(e)))}>
-                  Download QR
-                </button>
-              )}
+              <a className="jv-reset jv-go" href={REPO_URL} target="_blank" rel="noopener noreferrer">
+                Open GitHub
+              </a>
               <button className="jv-reset" onClick={() => void navigator.clipboard.writeText(way.id).then(() => setSaid(`Copied: ${way.id}`)).catch(() => setSaid(way.id))}>
                 Copy {way.idName}
               </button>

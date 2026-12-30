@@ -531,6 +531,11 @@ def gui(frontend_port: int, api_port: int, no_server: bool, no_browser: bool) ->
         )
         if server.returncode != 0:
             raise click.ClickException("Could not start the Ultron API server.")
+        api_deadline = time.monotonic() + 20.0
+        while time.monotonic() < api_deadline:
+            if _api_healthy(api_port, timeout=1.0):
+                break
+            time.sleep(0.25)
 
     env = os.environ.copy()
     # Let browser requests use Vite's same-origin proxy at any frontend port.

@@ -53,11 +53,31 @@ _FIREFOX_PREFS = {
 }
 
 
+MAC_BROWSERS = (
+    ("Microsoft Edge.app/Contents/MacOS/Microsoft Edge", None),
+    ("Google Chrome.app/Contents/MacOS/Google Chrome", None),
+    ("Brave Browser.app/Contents/MacOS/Brave Browser", None),
+    ("Arc.app/Contents/MacOS/Arc", None),
+    ("Chromium.app/Contents/MacOS/Chromium", None),
+    ("Firefox.app/Contents/MacOS/firefox", _FIREFOX),
+)
+
+
 def _browser_binary() -> dict[str, str]:
-    """Edge if installed, else another browser with its engine, else Firefox on Linux.
+    """Edge if installed, else another browser with its engine, else Firefox on macOS/Linux.
 
     Ultron keeps its own profile.
     """
+    if sys.platform == "darwin":
+        for root in (Path("/Applications"), Path.home() / "Applications"):
+            for rel, channel in MAC_BROWSERS:
+                exe = root / rel
+                if exe.exists():
+                    out = {"executable_path": str(exe)}
+                    if channel:
+                        out["channel"] = channel
+                    return out
+        return {"channel": "chrome"}
     if sys.platform.startswith("linux"):
         exe = next(filter(None, map(shutil.which, LINUX_BROWSERS)), None)
         if exe:
@@ -279,6 +299,9 @@ def _w() -> _Worker:
 def _ultron_edge_hwnd() -> int | None:
     """Top-level window of the Ultron Edge (the msedge process using PROFILE_DIR)."""
     import ctypes
+
+    if not hasattr(ctypes, "windll"):
+        return None
     import ctypes.wintypes as w
 
     import psutil
@@ -329,7 +352,11 @@ def _confirm_f12_prompt() -> None:
     with real clicks: tick "Remember my decision" (so it never asks again in
     the Ultron profile) and click "Open DevTools". Only this exact prompt.
     """
+    import ctypes
     import time
+
+    if not hasattr(ctypes, "windll"):
+        return
 
     from ultron.server import desktop_control as d  # first: it sets the COM mode
 

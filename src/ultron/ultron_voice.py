@@ -21,6 +21,33 @@ from ultron import languages
 VOICE = os.environ.get("ULTRON_VOICE", "en-US-ChristopherNeural")
 PITCH = os.environ.get("ULTRON_PITCH", "-12Hz")
 RATE = os.environ.get("ULTRON_RATE", "-6%")
+# Map HUD voice IDs (Kokoro-style keys) to Edge Neural voices so the Voice picker works on Ultron engine too.
+_VOICE_MAP: dict[str, str] = {
+    "bm_george": "en-GB-RyanNeural",
+    "bm_lewis": "en-GB-ThomasNeural",
+    "bf_emma": "en-GB-SoniaNeural",
+    "bf_isabella": "en-GB-LibbyNeural",
+    "am_adam": "en-US-GuyNeural",
+    "am_michael": "en-US-ChristopherNeural",
+    "af_heart": "en-US-AriaNeural",
+    "af_bella": "en-US-JennyNeural",
+}
+
+
+def resolve_voice(voice: str | None) -> str:
+    v = (voice or "").strip()
+    if not v:
+        return VOICE
+    return _VOICE_MAP.get(v, v)
+
+
+def resolve_rate(rate: float | str | None) -> str:
+    if rate is None or rate == "":
+        return RATE
+    if isinstance(rate, str):
+        return rate
+    pct = max(-50, min(100, round((float(rate) - 1.0) * 100 - 6)))
+    return f"{pct:+d}%"
 # Hindi (Devanagari) read by an English voice comes out mangled: it gets a Hindi voice.
 HINDI_VOICE = os.environ.get("ULTRON_HINDI_VOICE", languages.get("hi")["tts_voice"])
 # Hindi in Latin letters ("haan sir, koi aur baat") too: the model often writes it that
@@ -89,22 +116,26 @@ def warm() -> None:
     threading.Thread(target=load, name="ultron-voice-warm", daemon=True).start()
 
 
-def synth(text: str, voice: str | None = None) -> tuple[np.ndarray, int]:
+def synth(
+    text: str, voice: str | None = None, rate: float | str | None = None
+) -> tuple[np.ndarray, int]:
     """Text -> (mono float32 audio with the Ultron effect, sample rate). Needs internet
     (Edge TTS), about a second: short lines it says often ("Done.") are kept."""
+    rv = resolve_voice(voice)
+    rr = resolve_rate(rate)
     if len(text) <= 60:
-        return _short(text, voice)
-    return _synth(text, voice)
+        return _short(text, rv, rr)
+    return _synth(text, rv, rr)
 
 
 @functools.lru_cache(maxsize=64)
-def _short(text: str, voice: str | None) -> tuple[np.ndarray, int]:
-    audio, sr = _synth(text, voice)
+def _short(text: str, resolved_voice: str, resolved_rate: str) -> tuple[np.ndarray, int]:
+    audio, sr = _synth(text, resolved_voice, resolved_rate)
     audio.flags.writeable = False  # shared by every later caller
     return audio, sr
 
 
-def _synth(text: str, voice: str | None) -> tuple[np.ndarray, int]:
+def _synth(text: str, resolved_voice: str, resolved_rate: str) -> tuple[np.ndarray, int]:
     import edge_tts
     import soundfile as sf
 
@@ -112,8 +143,8 @@ def _synth(text: str, voice: str | None) -> tuple[np.ndarray, int]:
         buf = b""
         async for chunk in edge_tts.Communicate(
             text,
-            HINDI_VOICE if is_hindi(text) else voice or VOICE,
-            rate=RATE,
+            HINDI_VOICE if is_hindi(text) else resolved_voice,
+            rate=resolved_rate,
             pitch=PITCH,
         ).stream():
             if chunk["type"] == "audio":

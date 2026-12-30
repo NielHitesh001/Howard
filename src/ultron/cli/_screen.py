@@ -55,6 +55,16 @@ def capture_screen_to_temp() -> str:
             )
         return path
 
+    if sys.platform == "darwin":
+        proc = subprocess.run(
+            ["/usr/sbin/screencapture", "-x", "-m", path],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        if proc.returncode == 0 and os.path.exists(path) and os.path.getsize(path):
+            return path
+
     # Non-Windows: optional backends.
     try:
         import mss  # type: ignore

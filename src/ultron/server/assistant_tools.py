@@ -25,6 +25,8 @@ import os
 import re
 import shutil
 import subprocess
+import sys
+import tempfile
 import threading
 import time
 import unicodedata
@@ -477,6 +479,30 @@ def calendar_events(day: str | None = "today", days: int = 1) -> list[dict[str, 
 
 def _monitors() -> list[tuple[int, int, int, int]]:
     """Each monitor's box on the desktop: the main one first, then left to right."""
+    if not hasattr(ctypes, "windll"):
+        if sys.platform == "darwin":
+            try:
+                import Quartz
+
+                err, ids, cnt = Quartz.CGGetActiveDisplayList(16, None, None)
+                if err or not cnt:
+                    return []
+                boxes = []
+                for d in ids[:cnt]:
+                    r = Quartz.CGDisplayBounds(d)
+                    boxes.append(
+                        (
+                            int(r.origin.x),
+                            int(r.origin.y),
+                            int(r.origin.x + r.size.width),
+                            int(r.origin.y + r.size.height),
+                        )
+                    )
+                return sorted(boxes, key=lambda b: (b[:2] != (0, 0), b))
+            except Exception:
+                return []
+        return []
+
     from ctypes import wintypes
 
     boxes: list[tuple[int, int, int, int]] = []
@@ -506,16 +532,53 @@ def _monitors() -> list[tuple[int, int, int, int]]:
     return sorted(boxes, key=lambda b: (b[:2] != (0, 0), b))
 
 
+def _mac_screencapture(bbox: tuple[int, int, int, int] | None = None):
+    """Fallback macOS screenshot using built-in screencapture CLI."""
+    from PIL import Image
+
+    with tempfile.TemporaryDirectory() as tmp:
+        out = os.path.join(tmp, "screen.png")
+        cmd = ["screencapture", "-x"]
+        if bbox:
+            x0, y0, x1, y1 = bbox
+            cmd += ["-R", f"{x0},{y0},{x1 - x0},{y1 - y0}"]
+        cmd.append(out)
+        r = subprocess.run(cmd, capture_output=True, timeout=15, check=False)
+        if r.returncode != 0 or not os.path.exists(out):
+            raise OSError("screencapture failed")
+        with Image.open(out) as im:
+            return im.convert("RGB")
+
+
 def read_screen(question: str, monitor: int = 0) -> str:
+    if sys.platform == "darwin" and not hasattr(ctypes, "windll"):
+        from ultron.server import macos_bridge
+
+        if macos_bridge.screen_capture_granted() is False:
+            return (
+                "Screen Recording permission is off for Ultron. Enable it in "
+                "System Settings → Privacy & Security → Screen Recording, then restart Ultron."
+            )
     from PIL import ImageGrab
 
     if monitor:
         boxes = _monitors()
         if not 1 <= monitor <= len(boxes):
             return f"There is no monitor {monitor}; {len(boxes)} connected."
-        img = ImageGrab.grab(bbox=boxes[monitor - 1], all_screens=True)
+        box = boxes[monitor - 1]
+        try:
+            img = ImageGrab.grab(bbox=box, all_screens=True)
+        except OSError:
+            if sys.platform != "darwin":
+                raise
+            img = _mac_screencapture(box)
     else:
-        img = ImageGrab.grab()
+        try:
+            img = ImageGrab.grab()
+        except OSError:
+            if sys.platform != "darwin":
+                raise
+            img = _mac_screencapture()
     # ponytail: 896 px reads ~5 s warm on a GTX 1650 (1280 px: ~9 s); first use adds model load time.
     img.thumbnail((896, 896))
     buf = io.BytesIO()
@@ -556,6 +619,35 @@ _VK = {
     "volume_down": 0xAE,
     "volume_up": 0xAF,
 }
+
+
+_MAC_MEDIA_KEYS = {
+    "play_pause": 16,
+    "next": 17,
+    "previous": 18,
+    "stop": 16,
+    "mute": 7,
+    "volume_up": 0,
+    "volume_down": 1,
+}
+
+
+def _mac_media_key(key_code: int) -> bool:
+    try:
+        import AppKit
+        import Quartz
+
+        for down in (True, False):
+            flags = 0xA00 if down else 0xB00
+            data1 = (key_code << 16) | flags
+            ev = AppKit.NSEvent.otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2_(
+                14, (0, 0), flags, 0, 0, None, 8, data1, -1
+            )
+            if ev is not None:
+                Quartz.CGEventPost(0, ev.CGEvent())
+        return True
+    except Exception:
+        return False
 
 
 def _tap(vk: int, times: int = 1) -> None:
@@ -617,9 +709,18 @@ def _roots(folder: str | None) -> list[Path]:
     names = [
         f for f in _FOLDERS if folder and f.lower() == folder.strip().lower()
     ] or _FOLDERS
-    roots = [_HOME / n for n in names]
-    roots += [p / n for p in _HOME.glob("OneDrive*") for n in names]
-    return [r for r in roots if r.is_dir()]
+    if sys.platform == "darwin":
+        if folder and folder.strip().lower() in ("videos", "movies"):
+            names = ["Movies", "Videos"]
+        elif not folder:
+            names = [*names, "Movies"]
+    roots = [_HOME / n for n in dict.fromkeys(names)]
+    roots += [p / n for p in _HOME.glob("OneDrive*") for n in dict.fromkeys(names)]
+    if sys.platform == "darwin":
+        icloud = _HOME / "Library" / "Mobile Documents" / "com~apple~CloudDocs"
+        if icloud.is_dir():
+            roots += [icloud / n for n in dict.fromkeys(names)]
+    return [r for r in dict.fromkeys(roots) if r.is_dir()]
 
 
 def find_files(name: str = "", kind: str = "", folder: str = "") -> list[Path]:
@@ -665,6 +766,37 @@ def _show(p: Path) -> str:
 
 
 def _clipboard() -> str:
+    if not hasattr(ctypes, "windll"):
+        if sys.platform == "darwin":
+            r = subprocess.run(
+                ["pbpaste"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=10,
+                env={**os.environ, "LANG": "en_US.UTF-8"},
+                check=False,
+            )
+            return (r.stdout or "").strip()
+        if sys.platform.startswith("linux"):
+            for cmd in (
+                ["wl-paste", "--no-newline"],
+                ["xclip", "-selection", "clipboard", "-o"],
+            ):
+                if shutil.which(cmd[0]):
+                    r = subprocess.run(
+                        cmd,
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        timeout=10,
+                        check=False,
+                    )
+                    if r.returncode == 0:
+                        return (r.stdout or "").strip()
+            return ""
     r = subprocess.run(
         [
             "powershell",
@@ -838,6 +970,52 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
 
     if name == "media_control":
         action = str(args.get("action", "")).lower().replace(" ", "_").replace("-", "_")
+        if not hasattr(ctypes, "windll") and sys.platform == "darwin":
+            if action == "set_volume":
+                level = max(0, min(int(args.get("level") or 0), 100))
+                subprocess.run(
+                    [
+                        "osascript",
+                        "-e",
+                        f"set volume output volume {level} without output muted",
+                    ],
+                    capture_output=True,
+                    timeout=5,
+                    check=False,
+                )
+                return f"Volume set to {level}%."
+            if action in ("volume_up", "volume_down"):
+                delta = 10 if action == "volume_up" else -10
+                script = (
+                    "set cur to output volume of (get volume settings)\n"
+                    f"set nxt to cur + ({delta})\n"
+                    "if nxt > 100 then set nxt to 100\n"
+                    "if nxt < 0 then set nxt to 0\n"
+                    "set volume output volume nxt without output muted"
+                )
+                subprocess.run(
+                    ["osascript", "-e", script],
+                    capture_output=True,
+                    timeout=5,
+                    check=False,
+                )
+                return f"Volume {'up' if delta > 0 else 'down'} 10%."
+            if action == "mute":
+                subprocess.run(
+                    [
+                        "osascript",
+                        "-e",
+                        "set volume output muted (not (output muted of (get volume settings)))",
+                    ],
+                    capture_output=True,
+                    timeout=5,
+                    check=False,
+                )
+                return "Done: mute."
+            if action in _MAC_MEDIA_KEYS:
+                _mac_media_key(_MAC_MEDIA_KEYS[action])
+                return f"Done: {action.replace('_', ' ')}."
+            return f"Unknown media action {action}."
         if action == "set_volume":
             level = max(0, min(int(args.get("level") or 0), 100))
             _tap(_VK["volume_down"], 50)  # to 0, then up in 2% steps
@@ -853,6 +1031,35 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
 
     if name == "set_brightness":
         level = max(0, min(int(args.get("level") or 0), 100))
+        if not hasattr(ctypes, "windll") and sys.platform == "darwin":
+            try:
+                import Quartz
+
+                ds = ctypes.CDLL(
+                    "/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices"
+                )
+                ds.DisplayServicesSetBrightness.argtypes = [
+                    ctypes.c_uint32,
+                    ctypes.c_float,
+                ]
+                ds.DisplayServicesSetBrightness.restype = ctypes.c_int
+                rc = ds.DisplayServicesSetBrightness(
+                    Quartz.CGMainDisplayID(), ctypes.c_float(level / 100.0)
+                )
+                if rc == 0:
+                    return f"Brightness set to {level}%."
+            except Exception:
+                pass
+            if bright := shutil.which("brightness"):
+                r = subprocess.run(
+                    [bright, f"{level / 100.0:.2f}"],
+                    capture_output=True,
+                    timeout=10,
+                    check=False,
+                )
+                if r.returncode == 0:
+                    return f"Brightness set to {level}%."
+            return "This screen doesn't allow brightness control."
         r = subprocess.run(
             [
                 "powershell",
@@ -934,6 +1141,15 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         return _untrusted("the clipboard", text or "(the clipboard has no text)")
 
     if name == "lock_pc":
+        if not hasattr(ctypes, "windll") and sys.platform == "darwin":
+            try:
+                login = ctypes.CDLL(
+                    "/System/Library/PrivateFrameworks/login.framework/Versions/Current/login"
+                )
+                login.SACLockScreenImmediate()
+            except Exception:
+                subprocess.run(["pmset", "displaysleepnow"], check=False)
+            return "Mac locked."
         ctypes.windll.user32.LockWorkStation()
         return "PC locked."
 
@@ -968,6 +1184,26 @@ def execute(action: str, args: dict[str, Any]) -> str:
         shutil.move(str(src), str(dest))
         return f"Moved {src.name} to {args['to']}."
     if action == "power":
+        if not hasattr(ctypes, "windll") and sys.platform == "darwin":
+            cmd = {
+                "sleep": ["pmset", "sleepnow"],
+                "restart": [
+                    "osascript",
+                    "-e",
+                    'tell application "System Events" to restart',
+                ],
+                "shut down": [
+                    "osascript",
+                    "-e",
+                    'tell application "System Events" to shut down',
+                ],
+            }[args["action"]]
+            subprocess.Popen(cmd)
+            return (
+                f"Okay, {args['action']} now."
+                if args["action"] != "sleep"
+                else "Going to sleep."
+            )
         cmd = {
             "sleep": ["rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0"],
             "restart": ["shutdown", "/r", "/t", "5"],

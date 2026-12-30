@@ -10,5 +10,13 @@
     <key>NSAllowsArbitraryLoadsInWebContent</key>
     <true/>
   </dict>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>Ultron uses Automation to control System Events, Mail, Calendar, Reminders, Notes, and Dark Mode when you ask.</string>
+  <key>NSCameraUsageDescription</key>
+  <string>Ultron uses the camera in Vision Mode when you enable it to answer questions about what you show it.</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Ultron uses the microphone for Voice Mode dictation and wake-word detection.</string>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>Ultron captures the screen only when you ask it to read or inspect what is on your screen.</string>
 </dict>
 </plist>

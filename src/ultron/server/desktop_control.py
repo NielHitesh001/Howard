@@ -1,14 +1,14 @@
-"""Ultron desktop control: real mouse clicks and key presses in any Windows app.
+"""Ultron desktop control: real mouse clicks and key presses in desktop apps (Windows & macOS).
 
-Ultron finds *where* to click with Windows UI Automation (the accessibility
-tree screen readers use: every button's name and on-screen rectangle), then
-moves the real mouse there and clicks, like a person would. That also works on
-the browser's own prompts (e.g. Edge's "Open DevTools?") and native apps.
+Ultron finds *where* to click with Windows UI Automation or macOS Accessibility
+(AXUIElement) — the accessibility tree screen readers use — then moves the real
+mouse there and clicks, like a person would. That also works on the browser's own
+prompts and native apps.
 
 Safety (OWASP LLM06): clicking anything that sounds destructive or outbound
-(delete, send, buy, install, ...) and risky key combos (Alt+F4, Shift+Delete,
+(delete, send, buy, install, ...) and risky key combos (Alt+F4, Cmd+Q, Shift+Delete,
 ...) are only *prepared* ({"confirm": ...}) and run after the user's "yes".
-Password fields (flagged by Windows itself) are never typed into.
+Password fields (flagged by the OS itself) are never typed into.
 """
 
 from __future__ import annotations
@@ -251,15 +251,22 @@ _VK = {
 }
 _VK.update({f"f{i}": 0x6F + i for i in range(1, 13)})
 
-_user32 = ctypes.windll.user32
-_kernel32 = ctypes.windll.kernel32
+_user32: Any = None
+_kernel32: Any = None
+if hasattr(ctypes, "windll"):
+    _user32 = ctypes.windll.user32
+    _kernel32 = ctypes.windll.kernel32
+    # uiautomation keeps one COM client for the whole process, but tools run on many server
+    # threads. By default COM ties the client to the thread that made it, and the server
+    # crashed when that thread closed COM while another was reading (issue #304). comtypes
+    # reads this flag: every thread shares one apartment, held open while Ultron runs.
+    sys.coinit_flags = 0  # COINIT_MULTITHREADED
+    ctypes.windll.ole32.CoIncrementMTAUsage(ctypes.byref(ctypes.c_void_p()))
 
-# uiautomation keeps one COM client for the whole process, but tools run on many server
-# threads. By default COM ties the client to the thread that made it, and the server
-# crashed when that thread closed COM while another was reading (issue #304). comtypes
-# reads this flag: every thread shares one apartment, held open while Ultron runs.
-sys.coinit_flags = 0  # COINIT_MULTITHREADED
-ctypes.windll.ole32.CoIncrementMTAUsage(ctypes.byref(ctypes.c_void_p()))
+
+def _use_macos() -> bool:
+    """Use native macOS Accessibility/Quartz when not running Windows or Win32 mocks."""
+    return sys.platform == "darwin" and not hasattr(ctypes, "windll")
 
 
 # -- real input --------------------------------------------------------------------
@@ -272,6 +279,10 @@ def focus(hwnd: int) -> bool:
     our thread's input to the foreground thread for a moment makes us part of
     that owner, so SetForegroundWindow is honoured (no Alt-key trick needed).
     """
+    if _use_macos():
+        from ultron.server import _macos_desktop
+
+        return _macos_desktop.focus(hwnd)
     if _user32.IsIconic(hwnd):
         _user32.ShowWindow(hwnd, 9)  # SW_RESTORE
     fg = _user32.GetForegroundWindow()
@@ -305,6 +316,11 @@ def HALT() -> bool:
 
 def press(combo: str) -> None:
     """Press e.g. 'f12', 'ctrl+shift+i' with real key events."""
+    if _use_macos():
+        from ultron.server import _macos_desktop
+
+        _macos_desktop.press(combo)
+        return
     keys = [k.strip().lower() for k in combo.split("+") if k.strip()]
     vks = []
     for k in keys:
@@ -372,6 +388,11 @@ def _glide(x: int, y: int) -> None:
 
 def click_at(x: int, y: int, *, double: bool = False, right: bool = False) -> None:
     """Move the real mouse to screen point (x, y) and click."""
+    if _use_macos():
+        from ultron.server import _macos_desktop
+
+        _macos_desktop.click_at(x, y, double=double, right=right)
+        return
     down, up = (0x0008, 0x0010) if right else (0x0002, 0x0004)
     if GLIDE:
         _glide(int(x), int(y))
@@ -388,6 +409,11 @@ def click_at(x: int, y: int, *, double: bool = False, right: bool = False) -> No
 
 def scroll(x: int, y: int, direction: str, steps: int) -> None:
     """Turn the real mouse wheel at screen point (x, y)."""
+    if _use_macos():
+        from ultron.server import _macos_desktop
+
+        _macos_desktop.scroll(x, y, direction, steps)
+        return
     flag = 0x0800 if direction in ("up", "down") else 0x1000
     notch = 120 if direction in ("up", "right") else -120
     _user32.SetCursorPos(int(x), int(y))
@@ -401,6 +427,11 @@ def scroll(x: int, y: int, direction: str, steps: int) -> None:
 
 def drag(start: tuple[int, int], end: tuple[int, int]) -> None:
     """Hold the left button from *start* to *end*. The button is always let go."""
+    if _use_macos():
+        from ultron.server import _macos_desktop
+
+        _macos_desktop.drag(start, end)
+        return
     _user32.SetCursorPos(int(start[0]), int(start[1]))
     time.sleep(0.1)
     _user32.mouse_event(0x0002, 0, 0, 0, 0)
@@ -421,6 +452,11 @@ def drag(start: tuple[int, int], end: tuple[int, int]) -> None:
 def type_text(text: str, newline: str = "enter") -> None:
     """Type any Unicode text with real key events (no clipboard involved).
     *newline* is the key a line break becomes: shift+enter where Enter would send."""
+    if _use_macos():
+        from ultron.server import _macos_desktop
+
+        _macos_desktop.type_text(text, newline=newline)
+        return
 
     class KEYBDINPUT(ctypes.Structure):
         _fields_ = [
@@ -514,6 +550,10 @@ def _front() -> int:
 def app_window(app: str) -> int | None:
     """The app's own window if it is already open (never a browser tab that only
     mentions it), so "open Calculator" can reuse it instead of starting another."""
+    if _use_macos():
+        from ultron.server import _macos_desktop
+
+        return _macos_desktop.app_window(app)
     want = app.lower().strip().removesuffix(".exe")
     return _find_hwnd(want, _APPS.get(want, want), min_rank=2) if want else None
 
@@ -524,6 +564,10 @@ _BROWSERS = {"msedge", "chrome", "firefox", "brave", "opera", "vivaldi"}
 def switch_to_tab(site: str) -> bool:
     """Bring forward a browser tab already showing *site* ("github.com" -> a tab named
     "... GitHub"); False if none. ponytail: matches the tab title, not its URL."""
+    if _use_macos():
+        from ultron.server import _macos_desktop
+
+        return _macos_desktop.switch_to_tab(site)
     name = site.lower().removeprefix("www.").split(".")[0]
     if len(name) < 3:
         return False
@@ -594,6 +638,10 @@ def _windows(exes: set[str]) -> list[int]:
 
 
 def _find_hwnd(want: str, alias: str, min_rank: int = 1) -> int | None:
+    if _use_macos():
+        from ultron.server import _macos_desktop
+
+        return _macos_desktop.find_window(want, alias, min_rank=min_rank)
     cached = _HWNDS.get(want) if min_rank == 1 else None
     if cached and _user32.IsWindow(cached) and _user32.IsWindowVisible(cached):
         return cached
@@ -1061,6 +1109,10 @@ def _dialogs(win: Any) -> set[str]:
 
 def shown_name(app: str, n: Any) -> str:
     """The name of item #n as last listed for *app* (for logs and tests)."""
+    if _use_macos():
+        from ultron.server import _macos_desktop
+
+        return _macos_desktop.shown_name(app, n)
     import uiautomation as auto
 
     with auto.UIAutomationInitializerInThread():
@@ -1124,6 +1176,10 @@ def _enter_sends(win: Any) -> str:
 
 
 def run(name: str, args: dict[str, Any], said: str) -> Any:
+    if _use_macos():
+        from ultron.server import _macos_desktop
+
+        return _macos_desktop.run(name, args, said)
     import uiautomation as auto
 
     with auto.UIAutomationInitializerInThread():
@@ -1262,6 +1318,10 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
 
 
 def execute(action: str, args: dict[str, Any]) -> str:
+    if _use_macos():
+        from ultron.server import _macos_desktop
+
+        return _macos_desktop.execute(action, args)
     import uiautomation as auto
 
     with auto.UIAutomationInitializerInThread():

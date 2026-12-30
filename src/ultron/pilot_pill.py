@@ -24,13 +24,32 @@ ACCENT = {  # by state: working/ready red, done green, stopped or waiting amber
 
 @functools.cache
 def _font(name: str, size: int, variation: str = "") -> ImageFont.FreeTypeFont:
-    try:
-        f = ImageFont.truetype(name, size)
-        if variation:
-            f.set_variation_by_name(variation)
-        return f
-    except OSError:  # a font this PC lacks
-        return ImageFont.load_default(size)
+    candidates = [name]
+    low = name.lower()
+    if "mono" in low:
+        candidates.extend(
+            [
+                "/System/Library/Fonts/Menlo.ttc",
+                "/System/Library/Fonts/SFNSMono.ttf",
+                "/System/Library/Fonts/Monaco.ttf",
+            ]
+        )
+    else:
+        candidates.extend(
+            [
+                "/System/Library/Fonts/HelveticaNeue.ttc",
+                "/System/Library/Fonts/SFNS.ttf",
+            ]
+        )
+    for cand in candidates:
+        try:
+            f = ImageFont.truetype(cand, size)
+            if variation and cand == name:
+                f.set_variation_by_name(variation)
+            return f
+        except OSError:
+            continue
+    return ImageFont.load_default(size)
 
 
 def mood(status: str) -> str:
