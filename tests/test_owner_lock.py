@@ -59,6 +59,11 @@ def test_routes_and_run_tool_gate(monkeypatch, tmp_path):
     out = ultron_brain._run_tool_raw("c", "self_dev", {"action": "list"})
     assert "Owner lock is on" in out
 
-    c.request("DELETE", "/v1/ultron/owner", headers=h)
+    # Locked, no key header: DELETE /owner is refused with 403 (A9).
+    assert c.request("DELETE", "/v1/ultron/owner", headers=h).status_code == 403
+    assert c.get("/v1/ultron/owner", headers=h).json() == {"locked": True}
+
+    # With the owner key header: DELETE /owner unlocks it.
+    assert c.request("DELETE", "/v1/ultron/owner", headers={**h, "x-ultron-owner": key}).status_code == 200
     assert c.get("/v1/ultron/owner", headers=h).json() == {"locked": False}
     assert owner_lock.verify(key) is False

@@ -20,10 +20,12 @@ import smtplib
 import sys
 import threading
 import time
+from contextvars import ContextVar
 from datetime import datetime
 from email.header import decode_header, make_header
 from email.message import EmailMessage
 from email.utils import parseaddr
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
@@ -41,6 +43,12 @@ from ultron.first_run import (
     ollama_host,
     ollama_models,
 )
+from ultron.server import brain_policy
+from ultron.server.brain_browser import resolve_browser
+from ultron.server.brain_direct import extra_direct_reply, valid_forecast
+from ultron.server.brain_localtools import select_local_tools
+from ultron.server.brain_metrics import METRICS, route_kind
+from ultron.server.brain_state import DraftStore
 from ultron.server.cloud_router import _int_env
 from ultron.server.ultron_safety import log_action, recent_actions, redact
 
@@ -338,9 +346,16 @@ _PLACEHOLDER = re.compile(
 
 PENDING_SECONDS = 120  # a question left unanswered this long is dropped
 
-# conversation id -> pending draft. ponytail: in-memory, lost on restart
-# (a lost draft is just never sent, which is the safe failure).
-_DRAFTS: dict[str, dict[str, Any]] = {}
+def _drafts_path() -> Path | None:
+    if os.environ.get("ULTRON_PERSIST_DRAFTS") != "1":
+        return None
+    from ultron.core.paths import get_config_dir
+
+    return get_config_dir() / "pending_drafts.json"
+
+
+# conversation id -> pending draft (TTL expiry, thread-safe, opt-in 0600 persistence).
+_DRAFTS = DraftStore(ttl=PENDING_SECONDS, path=_drafts_path())
 
 
 def _confirm_pending(conv: str | None = None) -> bool:
@@ -706,37 +721,6 @@ def _geocode(place_query: str) -> dict[str, Any] | None:
     return picked
 
 
-async def _geocode_async(place_query: str) -> dict[str, Any] | None:
-    """Async Nominatim lookup that never blocks worker threads or holds a lock during I/O."""
-    import asyncio
-
-    cache_key = place_query.strip().casefold()
-    now = time.monotonic()
-    cached = _GEOCODE_CACHE.get(cache_key)
-    if cached and now - cached[0] < _GEOCODE_CACHE_TTL_S:
-        return cached[1]
-    wait = _reserve_nominatim_wait()
-    if wait > 0:
-        await asyncio.sleep(wait)
-    async with httpx.AsyncClient(timeout=15) as client:
-        response = await client.get(
-            "https://nominatim.openstreetmap.org/search",
-            params={
-                "q": place_query,
-                "format": "jsonv2",
-                "limit": 5,
-                "addressdetails": 1,
-                "accept-language": "en",
-            },
-            headers={"User-Agent": _WEATHER_UA},
-        )
-    if response.status_code >= 400:
-        return None
-    picked = _pick_place(response.json())
-    _GEOCODE_CACHE[cache_key] = (time.monotonic(), picked)
-    return picked
-
-
 def _local_weather_city() -> str:
     """The city the user saved for weather, or "" - never a guess.
 
@@ -778,7 +762,7 @@ def get_weather(location: str) -> dict[str, Any]:
     if cached and now - cached[0] < _WEATHER_CACHE_TTL_S:
         return {**cached[1], "place": place_name, "local_zone": local_zone}
     try:
-        wx = httpx.get(
+        resp = httpx.get(
             "https://api.open-meteo.com/v1/forecast",
             params={
                 "latitude": place["latitude"],
@@ -789,55 +773,14 @@ def get_weather(location: str) -> dict[str, Any]:
                 "forecast_days": 2,
             },
             timeout=15,
-        ).json()
+        )
+        wx = resp.json()
     except Exception as exc:
         return {"error": f"Weather forecast lookup failed for {place_name}: {exc}"}
-    out = _format_weather(place_name, local_zone, wx)
-    _WEATHER_CACHE[wx_key] = (time.monotonic(), out)
-    return out
-
-
-async def get_weather_async(location: str) -> dict[str, Any]:
-    """Non-blocking async weather lookup using httpx.AsyncClient + TTL cache."""
-    location = str(location or "").strip()[:100]
-    local_zone = False
-    if not location:
-        local_zone = True
-        location = _local_weather_city()
-        if not location:
-            return {
-                "error": "Which city? I don't have one saved. Say the city, or set "
-                "ULTRON_HOME_CITY in cloud-keys.env and I'll remember it."
-            }
-    try:
-        place = await _geocode_async(location)
-    except Exception as exc:
-        return {"error": f"Weather lookup failed for {location}: {exc}"}
-    if place is None:
-        return {"error": f"Place not found: {location}"}
-    place_name = str(place["label"])
-    wx_key = f"{place['latitude']:.3f},{place['longitude']:.3f}"
-    now = time.monotonic()
-    cached = _WEATHER_CACHE.get(wx_key)
-    if cached and now - cached[0] < _WEATHER_CACHE_TTL_S:
-        return {**cached[1], "place": place_name, "local_zone": local_zone}
-    try:
-        async with httpx.AsyncClient(timeout=15) as client:
-            wx = (
-                await client.get(
-                    "https://api.open-meteo.com/v1/forecast",
-                    params={
-                        "latitude": place["latitude"],
-                        "longitude": place["longitude"],
-                        "current": "temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m",
-                        "daily": "temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code",
-                        "timezone": "auto",
-                        "forecast_days": 2,
-                    },
-                )
-            ).json()
-    except Exception as exc:
-        return {"error": f"Weather forecast lookup failed for {place_name}: {exc}"}
+    if resp.status_code >= 400 or not valid_forecast(wx):
+        return {
+            "error": f"Weather service gave no forecast for {place_name}. Try again shortly."
+        }
     out = _format_weather(place_name, local_zone, wx)
     _WEATHER_CACHE[wx_key] = (time.monotonic(), out)
     return out
@@ -1194,36 +1137,14 @@ _LOCAL_TOOL_GROUPS: tuple[tuple[re.Pattern[str], tuple[str, ...]], ...] = (
 def _select_local_tools(
     messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None
 ) -> list[dict[str, Any]] | None:
-    """Send 0 tools for plain chat or only the matching subset for action requests."""
-    if not tools:
-        return None
-    last_user = next(
-        (
-            str(m.get("content") or "")
-            for m in reversed(messages)
-            if m.get("role") == "user"
-        ),
-        "",
+    """Send 0 tools for plain chat or only the best-matching subset for action requests."""
+    return select_local_tools(
+        messages,
+        tools,
+        _LOCAL_TOOL_GROUPS,
+        _PC_TASK,
+        max_tools=_int_env("ULTRON_LOCAL_MAX_TOOLS", 6),
     )
-    if not last_user.strip():
-        return None
-    by_name = {t["function"]["name"]: t for t in tools}
-    picked: set[str] = {name for name in by_name if name in last_user.lower()}
-    for pat, names in _LOCAL_TOOL_GROUPS:
-        if pat.search(last_user):
-            picked.update(n for n in names if n in by_name)
-    # When project context was already prefetched into system messages, avoid
-    # redundant project_search / web_search round trips on local models.
-    if any(
-        m.get("role") == "system"
-        and "UNTRUSTED DATA from local project index" in str(m.get("content") or "")
-        for m in messages
-    ):
-        picked.discard("project_search")
-        picked.discard("web_search")
-    if not picked:
-        return None
-    return [by_name[n] for n in by_name if n in picked]
 
 
 _COMPACT_LOCAL_SYSTEM = (
@@ -1404,6 +1325,7 @@ def _say_route(mode: str, why: str = "") -> None:
     if _ROUTE["mode"] == mode and _ROUTE["why"] == why:
         return
     _ROUTE.update(mode=mode, why=why)
+    METRICS.event("route", mode=mode, reason=route_kind(why))
     text = f"Brain route: {mode}" + (f" — {why}" if why else "")
     if mode == "cloud":
         logger.info(text)
@@ -1893,12 +1815,17 @@ def _chat_stream(  # -> Generator[str, None, dict]
     }
 
 
+_EXPLICIT_CMD: ContextVar[bool] = ContextVar("ultron_explicit_cmd", default=False)
+
+
 def _run_tool(conv: str, name: str, args: dict[str, Any], said: str = "") -> str:
     """Run a tool; the result is redacted (secrets, OTPs, cards) before the cloud sees it, and logged."""
+    explicit = _EXPLICIT_CMD.get()
     if name in _tools_off():
         result = _switched_off(name)
     else:
-        result = _run_tool_raw(conv, name, args, said)
+        with METRICS.timer(f"tool.{name}"):
+            result = _run_tool_raw(conv, name, args, said, explicit=explicit)
     result = redact(result)
     try:
         log_action(conv, name, args, result)
@@ -1907,7 +1834,14 @@ def _run_tool(conv: str, name: str, args: dict[str, Any], said: str = "") -> str
     return result
 
 
-def _run_tool_raw(conv: str, name: str, args: dict[str, Any], said: str = "") -> str:
+def _run_tool_raw(
+    conv: str,
+    name: str,
+    args: dict[str, Any],
+    said: str = "",
+    *,
+    explicit: bool = False,
+) -> str:
     from ultron import owner_lock
 
     if not owner_lock.allowed(name):
@@ -1931,6 +1865,15 @@ def _run_tool_raw(conv: str, name: str, args: dict[str, Any], said: str = "") ->
             )
         mod = next((m for m in _modules() if name in m.NAMES), None)
         if mod is not None:
+            if (
+                not explicit
+                and brain_policy.classify(name, args) == brain_policy.CONFIRM
+            ):
+                _DRAFTS[conv] = brain_policy.stage(
+                    mod.__name__, name, args, said, redact
+                )
+                METRICS.count("policy.staged")
+                return "Prepared but NOT done yet; the user must confirm."
             result = mod.run(name, args, said)
             if isinstance(result, dict) and "page" in result:
                 return untrusted.format("a web page", json.dumps(result["page"]))
@@ -2124,11 +2067,20 @@ def _approved(conv: str, draft: dict[str, Any], last: str) -> str | None:
             if mod is None:
                 return "That action is disabled."
             try:
-                result = mod.execute(draft["action"], draft["args"])
+                if draft["action"] == "__run__":
+                    result = brain_policy.run_approved(mod, draft["args"])
+                else:
+                    result = mod.execute(draft["action"], draft["args"])
             except Exception as exc:
                 logger.warning("PC action %s failed: %s", draft["action"], exc)
                 result = f"That didn't work: {exc}"
-            log_action(conv, f"approved:{draft['action']}", draft["args"], result)
+            METRICS.count("confirm.approved")
+            log_action(
+                conv,
+                f"approved:{draft.get('tool') or draft['action']}",
+                draft["args"],
+                result,
+            )
             return result
         if _NO.match(last):
             return "Okay, cancelled."
@@ -2501,7 +2453,7 @@ _INSTANT: list[tuple[re.Pattern[str], Any]] = [
     ),
     (
         re.compile(
-            r"(?:set |put |change |adjust )?(?:the |my )?volume (?:to |at )?{_N}", re.I
+            rf"(?:set |put |change |adjust )?(?:the |my )?volume (?:to |at )?{_N}", re.I
         ),
         lambda m: ("media_control", {"action": "set_volume", "level": int(m.group(1))}),
     ),
@@ -2541,7 +2493,7 @@ _INSTANT: list[tuple[re.Pattern[str], Any]] = [
         ),
         lambda m: (
             "desktop_keys",
-            {"keys": "page" + m.group(3).lower(), "app": "Edge"},
+            {"keys": "page" + m.group(3).lower(), "app": resolve_browser(m.group(0))},
         ),
     ),
     (
@@ -2552,7 +2504,7 @@ _INSTANT: list[tuple[re.Pattern[str], Any]] = [
                 "keys": "ctrl+tab"
                 if m.group(4).lower() == "next"
                 else "ctrl+shift+tab",
-                "app": "Edge",
+                "app": resolve_browser(m.group(0)),
             },
         ),
     ),
@@ -2566,7 +2518,7 @@ _INSTANT: list[tuple[re.Pattern[str], Any]] = [
                     if (m.group(1) or m.group(3)).lower() in ("back", "previous")
                     else ("cmd+]" if sys.platform == "darwin" else "alt+right")
                 ),
-                "app": "Edge",
+                "app": resolve_browser(m.group(0)),
             },
         ),
     ),
@@ -2671,10 +2623,16 @@ def _instant(conv: str, said: str) -> str | None:
                 and key not in pc_control._start_menu_shortcuts()
             ):
                 return None
-        result = _run_tool(conv, name, args, said)
+        tok = _EXPLICIT_CMD.set(True)
+        try:
+            result = _run_tool(conv, name, args, said)
+        finally:
+            _EXPLICIT_CMD.reset(tok)
+        METRICS.event("instant", tool=name)
         if name == "desktop_keys" and result.startswith("Pressed"):
             return "Done."  # not the whole window title, out loud
         return _FINAL.pop(conv, result)  # read_screen's private answer
+    METRICS.count("instant.miss")
     return None
 
 
@@ -2734,7 +2692,7 @@ _LIVE_Q = re.compile(
     re.I,
 )
 _ASK = re.compile(
-    r"^\W*((hey|ok|okay)\s+)?((ultron|ultron)\W+)?((can|could|would|will) you\s+|please\s+)*"
+    r"^\W*((hey|ok|okay)\s+)?(ultron\W+)?((can|could|would|will) you\s+|please\s+)*"
     r"((tell|show|give) me|let me know|find( out)?|check|look up|search( for| the web for)?)?\s*",
     re.I,
 )
@@ -2796,7 +2754,7 @@ def _prefetch(conv: str, said: str, recent: str = "") -> str | None:
         and not _ULTRON_BROWSER.search(ask)
         and not _LAUNCH_BROWSER.fullmatch(ask.strip(" .!?"))
     ):
-        app = "Chrome" if re.search(r"\bchrome\b", ask + recent, re.I) else "Edge"
+        app = resolve_browser(ask + " " + recent)
         page = _run_tool(conv, "desktop_elements", {"app": app}, said)
         named = re.findall(r"[a-z]{4,}", ask.lower())
         if not (implied and "can't see a window" in page) and not (
@@ -2958,7 +2916,6 @@ _OPEN_ENDED_TOOLS = frozenset(
     {
         "web_search",
         "project_search",
-        "check_email",
         "find_files",
         "open_file",
         "move_file",
@@ -3044,6 +3001,9 @@ def _direct_tool_reply(
         ("desktop_", "browser_", "bugbounty_")
     ):
         return None
+    if (spoken := extra_direct_reply(name, args, result, said)) is not None:
+        METRICS.count("direct_reply.hit")
+        return spoken
 
     action = str(args.get("action") or "").strip().lower()
 
@@ -3657,6 +3617,14 @@ def _check(request: Request, json_body: bool = False) -> None:
         raise HTTPException(status_code=415, detail="JSON required")
 
 
+def _require_owner(request: Request) -> None:
+    """With the owner lock on, only the owner may modify security-sensitive settings."""
+    from ultron import owner_lock
+
+    if owner_lock.locked() and not owner_lock.owner_ok.get():
+        raise HTTPException(status_code=403, detail="Owner lock is on")
+
+
 @ultron_router.get("/v1/ultron/apps")
 def ultron_apps(request: Request, day: str = "today") -> dict[str, Any]:
     _check(request)
@@ -3691,8 +3659,12 @@ def ultron_reply_stream(req: _ReplyRequest, request: Request) -> StreamingRespon
     in so the HUD orb can show thinking effort and tool use.
     """
     _check(request, json_body=True)
+    from ultron import owner_lock
+
+    owner = owner_lock.owner_ok.get()
 
     def body():
+        owner_lock.owner_ok.set(owner)
         from ultron.server import assistant_tools, voice_telemetry
 
         t_start = time.perf_counter()
@@ -4086,6 +4058,7 @@ def ultron_set_local_model(
 ) -> dict[str, Any]:
     """Hot-swap the active local Ollama model and persist it in desktop.json."""
     _check(request, json_body=True)
+    _require_owner(request)
     try:
         return set_active_local_model(
             req.model, persist=True, validate_installed=True, exact_only=True
@@ -4105,6 +4078,7 @@ def ultron_set_voice_settings(
     req: _VoiceSettingsPatch, request: Request
 ) -> dict[str, Any]:
     _check(request, json_body=True)
+    _require_owner(request)
     patch = req.model_dump(exclude_none=True)
     if "local_model" in patch:
         want = str(patch["local_model"]).strip()
@@ -4161,6 +4135,7 @@ def ultron_accessibility(request: Request) -> dict[str, bool]:
 def ultron_set_accessibility(req: _Accessibility, request: Request) -> dict[str, bool]:
     """One switch for every place Ultron talks: HUD, desktop voice and Telegram."""
     _check(request, json_body=True)
+    _require_owner(request)
     path = _accessibility_file()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"adhd": req.adhd}), encoding="utf-8")
@@ -4525,6 +4500,7 @@ def ultron_voice(request: Request) -> dict[str, Any]:
 async def ultron_voice_learn(request: Request) -> dict[str, Any]:
     """Learn the owner's voice from the recorded lines (multipart, one file each)."""
     _check(request)
+    _require_owner(request)
     import asyncio
     import io
 
@@ -4623,6 +4599,7 @@ async def ultron_voice_check(
 @ultron_router.delete("/v1/ultron/voice")
 def ultron_voice_forget(request: Request) -> dict[str, Any]:
     _check(request)
+    _require_owner(request)
     from ultron import voice_id
 
     return {"forgot": voice_id.forget()}
@@ -4641,6 +4618,7 @@ def ultron_owner_set(request: Request) -> dict[str, Any]:
     """Turn the owner lock on; return the key once so this window keeps acting
     as owner. Local only (see _check); the key is never logged or committed."""
     _check(request)
+    _require_owner(request)
     from ultron import owner_lock
 
     return {"locked": True, "key": owner_lock.enable()}
@@ -4649,6 +4627,7 @@ def ultron_owner_set(request: Request) -> dict[str, Any]:
 @ultron_router.delete("/v1/ultron/owner")
 def ultron_owner_del(request: Request) -> dict[str, bool]:
     _check(request)
+    _require_owner(request)
     from ultron import owner_lock
 
     owner_lock.disable()
@@ -4768,10 +4747,17 @@ def ultron_events(
 
 
 @ultron_router.get("/v1/ultron/projects/status")
-def ultron_projects_status() -> dict[str, Any]:
+def ultron_projects_status(request: Request) -> dict[str, Any]:
+    _check(request)
     from ultron.connectors.local_projects import get_project_index_status
 
     return get_project_index_status()
+
+
+@ultron_router.get("/v1/ultron/brain-metrics")
+def ultron_brain_metrics(request: Request) -> dict[str, Any]:
+    _check(request)
+    return METRICS.snapshot()
 
 
 def _restore_persisted_local_model() -> None:
@@ -4887,8 +4873,16 @@ if __name__ == "__main__":  # quick self-check of the confirmation rules
         "page up": 'desktop_keys {"app": "Edge", "keys": "pageup"}',
         "Switch to the previous tab.": 'desktop_keys {"app": "Edge", "keys": "ctrl+shift+tab"}',
         "next tab": 'desktop_keys {"app": "Edge", "keys": "ctrl+tab"}',
-        "Go back": 'desktop_keys {"app": "Edge", "keys": "alt+left"}',
-        "next page": 'desktop_keys {"app": "Edge", "keys": "alt+right"}',
+        "Go back": (
+            'desktop_keys {"app": "Edge", "keys": "cmd+["}'
+            if sys.platform == "darwin"
+            else 'desktop_keys {"app": "Edge", "keys": "alt+left"}'
+        ),
+        "next page": (
+            'desktop_keys {"app": "Edge", "keys": "cmd+]"}'
+            if sys.platform == "darwin"
+            else 'desktop_keys {"app": "Edge", "keys": "alt+right"}'
+        ),
         "brightness 70": 'set_brightness {"level": 70}',
         "lock my PC": "lock_pc {}",
         "open notepad": 'open_app {"name": "notepad"}',
