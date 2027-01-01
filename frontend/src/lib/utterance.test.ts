@@ -2,9 +2,11 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   browserCutoffMs,
   createVadState,
+  DEFAULT_PAUSE_MS_SHORT,
   finishedPauseMs,
   firstClause,
   isUnfinishedUtterance,
+  likelyIncomplete,
   onlyEnglish,
   oneAtATime,
   passesBrowserSensitivity,
@@ -161,13 +163,94 @@ describe('sentence-aware pause ceilings (S2-A/S2-B/S2-D)', () => {
     expect(whisperCutoffMs(1600, { resolved: true, finished: true })).toBe(640);
   });
 
-  it('routes Browser cutoffs by finality and unfinished connectors', () => {
+  it('routes Browser cutoffs adaptively using pauseMsShort and pauseMs ceiling (Task 1)', () => {
     expect(isUnfinishedUtterance('Remind me to')).toBe(true);
     expect(isUnfinishedUtterance('check my calendar,')).toBe(true);
     expect(isUnfinishedUtterance('Open Safari.')).toBe(false);
-    expect(browserCutoffMs(1600, 'Open Safari.', true)).toBe(640);
-    expect(browserCutoffMs(1600, 'Remind me to', true)).toBe(2560);
-    expect(browserCutoffMs(1600, 'check my calendar', false)).toBe(1600);
+    expect(browserCutoffMs(1600, 'Open Safari.', true)).toBe(DEFAULT_PAUSE_MS_SHORT);
+    expect(browserCutoffMs(1600, "what's the weather", false)).toBe(DEFAULT_PAUSE_MS_SHORT);
+    expect(browserCutoffMs(1600, 'Remind me to', true)).toBe(1600);
+    expect(browserCutoffMs(1600, 'check my calendar and', false, 600)).toBe(1600);
+    expect(browserCutoffMs(1600, 'check my calendar', false, 600)).toBe(600);
+    // pauseMs remains the strict ceiling even if pauseMsShort is configured higher
+    expect(browserCutoffMs(800, 'open notes', true, 1200)).toBe(800);
+  });
+});
+
+describe('likelyIncomplete adaptive silence acceptance suite (Task 1)', () => {
+  const SHORT_COMMANDS = [
+    "what's the weather",
+    'open notes',
+    'lock my mac',
+    'what time is it',
+    'check my reminders',
+    'turn up the volume',
+    'open safari',
+    'what is 12 times 14',
+    'read my latest email',
+    'switch to local model',
+  ] as const;
+
+  const TRAILING_CLAUSES = [
+    'remind me to call mom and',
+    'open safari because',
+    'search github for the repo that',
+    'send a message to niel with',
+    'check the weather in mumbai um',
+  ] as const;
+
+  it.each(SHORT_COMMANDS)('classifies complete command %j as complete -> short timeout (650ms)', (cmd) => {
+    expect(likelyIncomplete(cmd)).toBe(false);
+    expect(browserCutoffMs(1600, cmd, false, 650)).toBe(650);
+  });
+
+  it.each(TRAILING_CLAUSES)('classifies trailing clause %j as incomplete -> full pause_ms ceiling (1600ms)', (clause) => {
+    expect(likelyIncomplete(clause)).toBe(true);
+    expect(browserCutoffMs(1600, clause, false, 650)).toBe(1600);
+  });
+
+  it('treats empty or punctuation-open transcripts as incomplete', () => {
+    expect(likelyIncomplete('')).toBe(true);
+    expect(likelyIncomplete('   ')).toBe(true);
+    expect(likelyIncomplete('First open terminal,')).toBe(true);
+    expect(likelyIncomplete('Wait a second...')).toBe(true);
+    expect(likelyIncomplete('Actually —')).toBe(true);
+  });
+
+  it('measures uncoalesced sequential SpeechRecognition debounce silence across utterances', async () => {
+    // Runs sequentially (NOT Promise.all) with staggered interim token arrivals so libuv does not
+    // coalesce 10 timers onto a single uv_run tick; full 15-utterance sequential benchmark also
+    // verified via scripts / live Whisper+VAD audio harness.
+    const samples: ReadonlyArray<readonly ['short' | 'trailing', string]> = [
+      ['short', "what's the weather"],
+      ['short', 'open notes'],
+      ['trailing', 'remind me to call mom and'],
+    ];
+    for (const [kind, text] of samples) {
+      const words = text.split(' ');
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let lastTokenAt = 0;
+      const done = new Promise<number>((resolve) => {
+        let partial = '';
+        words.forEach((w, idx) => {
+          setTimeout(() => {
+            partial = partial ? `${partial} ${w}` : w;
+            lastTokenAt = performance.now();
+            if (timer) clearTimeout(timer);
+            const waitMs = browserCutoffMs(1600, partial, idx === words.length - 1, 650);
+            timer = setTimeout(() => resolve(performance.now() - lastTokenAt), waitMs);
+          }, idx * 28);
+        });
+      });
+      const silenceMs = await done;
+      if (kind === 'short') {
+        expect(silenceMs).toBeGreaterThanOrEqual(635);
+        expect(silenceMs).toBeLessThan(820);
+      } else {
+        expect(silenceMs).toBeGreaterThanOrEqual(1585);
+        expect(silenceMs).toBeLessThan(1820);
+      }
+    }
   });
 });
 

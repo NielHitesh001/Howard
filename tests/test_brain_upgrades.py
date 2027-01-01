@@ -221,3 +221,23 @@ def test_contextvar_preserved_in_stream_pattern():
         return StreamingResponse(body())
 
     assert TestClient(app).post("/fixed").text == "True"
+
+
+def test_voice_settings_pause_ms_short_roundtrip(tmp_path, monkeypatch):
+    from howard.server import howard_brain
+
+    settings_file = tmp_path / "desktop.json"
+    monkeypatch.setattr(howard_brain, "_desktop_settings_file", lambda: settings_file)
+
+    defaults = howard_brain._read_voice_settings()
+    assert defaults["pause_ms"] == 1600
+    assert defaults["pause_ms_short"] == 650
+
+    updated = howard_brain._write_voice_settings({"pause_ms": 1800, "pause_ms_short": 600})
+    assert updated["pause_ms"] == 1800
+    assert updated["pause_ms_short"] == 600
+
+    # pause_ms remains the strict ceiling even if pause_ms_short exceeds pause_ms
+    capped = howard_brain._write_voice_settings({"pause_ms": 900, "pause_ms_short": 1400})
+    assert capped["pause_ms"] == 900
+    assert capped["pause_ms_short"] == 900

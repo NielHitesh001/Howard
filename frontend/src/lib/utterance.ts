@@ -50,8 +50,7 @@ export function toWav16k(samples: Float32Array, rate: number): Blob {
 /** Words people stop on while thinking of the rest: "and", "to", "because"... A word that
  *  also ends whole sentences ("Mach die Tür zu.") is left out: it would slow those down. */
 const STOPPED_ON = [
-  'a an the and or but so because if when then than to of for from with in on at by about my your is are um+ uh+ er+ hmm+ like maybe',
-  'too', // how Whisper hears a last "to"
+  'a an the and or nor yet but so because although though while since unless until whether if when where which that who whom whose than then to too into onto of for from with without within in on at by about as after before between through during under over against my your our their his her its this these those is are was were um+ uh+ er+ erm+ ah+ hmm+ hm+ like maybe',
   'und oder aber weil dass wenn für mit von der den dem eine einen meine meinen', // German
   'y o pero porque que de del para con por en el los las un una mi', // Spanish
   'et ou mais du des pour avec dans le les une mon', // French
@@ -67,10 +66,25 @@ const STOPPED_ON = [
 // \b only knows a-z, so the word's start is spelled out
 const UNFINISHED = new RegExp(`(?:^|[^\\p{L}\\p{M}])(?:${STOPPED_ON})[^\\p{L}\\p{M}\\p{N}]*$`, 'iu');
 
+export const DEFAULT_PAUSE_MS_SHORT = 650;
+
 /** Does this read as a whole sentence? Then there's no need to wait the full pause. */
 export function soundsFinished(text: string): boolean {
   const t = text.trim();
   return /[.!?…।。！？؟۔]["”'’»」]?$/.test(t) && !/(\.\.\.|…)["”'’»」]?$/.test(t) && !UNFINISHED.test(t);
+}
+
+/**
+ * Pure clause-continuation detector for adaptive speech endpointing.
+ * True when `text` is empty or ends in a conjunction, preposition, determiner,
+ * relative pronoun, hesitation filler ("um", "uh"), or open trailing punctuation
+ * (comma, colon, dash, ellipsis) — indicating the speaker is likely mid-clause
+ * and needs the full `pause_ms` ceiling rather than `pause_ms_short`.
+ */
+export function likelyIncomplete(text: string): boolean {
+  const t = text.trim();
+  if (!t) return true;
+  return /[,;:\-–—]$/.test(t) || /(\.\.\.|…)["”'’»」]?$/.test(t) || UNFINISHED.test(t);
 }
 
 /** The first part of a reply to say, if a long first sentence has a natural break: its
@@ -81,45 +95,52 @@ export function firstClause(text: string): string {
 
 /** How long to stay quiet before a finished sentence is answered: well under the pause
  *  set in Settings, which stays the limit for one that sounds unfinished. */
-export const finishedPauseMs = (pauseMs: number): number => Math.max(500, pauseMs * 0.4);
+export const finishedPauseMs = (pauseMs: number, pauseMsShort?: number): number => {
+  if (typeof pauseMsShort === 'number' && Number.isFinite(pauseMsShort)) {
+    return Math.min(pauseMs, Math.max(250, Math.round(pauseMsShort)));
+  }
+  return Math.max(500, pauseMs * 0.4);
+};
 
-/** True when an utterance explicitly trails on a connector, filler, comma, or ellipsis. */
+/** True when a non-empty utterance explicitly trails on a connector, filler, comma, or ellipsis. */
 export function isUnfinishedUtterance(text: string): boolean {
   const t = text.trim();
   if (!t) return false;
-  return /[,;:\-–—]$/.test(t) || /(\.\.\.|…)["”'’»」]?$/.test(t) || UNFINISHED.test(t);
+  return likelyIncomplete(t);
 }
 
 /** Extended ceiling when a spoken utterance does not yet read as finished (e.g. mid-sentence
- *  thinking pause). Bounded at <= 4.5 s so long pauses still terminate deterministically. */
+ *  thinking pause in raw VAD/Whisper mode). Bounded at <= 4.5 s so long pauses still terminate. */
 export const unfinishedPauseMs = (pauseMs: number): number =>
   Math.min(4500, Math.max(pauseMs + 800, Math.round(pauseMs * 1.6)));
 
 /** Silence cutoff for Whisper mode:
- *  - Resolved & soundsFinished() === true -> fast finishedPauseMs (e.g. 640 ms at 1600 ms)
- *  - Resolved & soundsFinished() === false (or draft still transcribing) -> extended unfinishedPauseMs */
+ *  - Resolved & finished -> fast short pause (`pauseMsShort`, capped by `pauseMs`)
+ *  - Resolved & unfinished (or draft still transcribing) -> extended unfinishedPauseMs */
 export function whisperCutoffMs(
   pauseMs: number,
   draft: { resolved?: boolean; finished: boolean } | null,
+  pauseMsShort?: number,
 ): number {
   if (draft?.resolved) {
-    return draft.finished ? finishedPauseMs(pauseMs) : unfinishedPauseMs(pauseMs);
+    return draft.finished ? finishedPauseMs(pauseMs, pauseMsShort) : unfinishedPauseMs(pauseMs);
   }
   return unfinishedPauseMs(pauseMs);
 }
 
-/** Silence cutoff for Browser SpeechRecognition mode (which often omits punctuation on complete phrases):
- *  - Final & punctuated complete -> finishedPauseMs
- *  - Dangling connector/filler/ellipsis -> unfinishedPauseMs
- *  - Otherwise -> pauseMs */
+/** Adaptive silence cutoff for Browser SpeechRecognition mode (which rarely emits
+ *  trailing punctuation on complete spoken commands):
+ *  - Keeps `pauseMs` as the ceiling whenever `likelyIncomplete(liveText)` is true.
+ *  - Uses the short timeout (`pauseMsShort`, default 650 ms, capped at `pauseMs`)
+ *    when the utterance does not end on a clause-continuation cue. */
 export function browserCutoffMs(
   pauseMs: number,
   liveText: string,
-  isFinal: boolean,
+  _isFinal = false,
+  pauseMsShort = DEFAULT_PAUSE_MS_SHORT,
 ): number {
-  if (isFinal && soundsFinished(liveText)) return finishedPauseMs(pauseMs);
-  if (isUnfinishedUtterance(liveText)) return unfinishedPauseMs(pauseMs);
-  return pauseMs;
+  if (likelyIncomplete(liveText)) return pauseMs;
+  return Math.min(pauseMs, Math.max(250, Math.round(pauseMsShort)));
 }
 
 export const VAD_ONSET_MS = 120;

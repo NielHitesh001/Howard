@@ -3998,9 +3998,12 @@ def _read_voice_settings() -> dict[str, Any]:
     except (OSError, ValueError):
         d = {}
     pause_ms = int(d.get("pause_ms", round(float(d.get("pause_s", 1.6)) * 1000)))
+    clamped_pause_ms = max(500, min(5000, pause_ms))
+    pause_ms_short = int(d.get("pause_ms_short", 650))
     return {
         "sensitivity": max(1, min(5, int(d.get("sensitivity", 3)))),
-        "pause_ms": max(500, min(5000, pause_ms)),
+        "pause_ms": clamped_pause_ms,
+        "pause_ms_short": max(250, min(clamped_pause_ms, pause_ms_short)),
         "pause_s": round(float(d.get("pause_s", round(pause_ms / 1000.0, 2))), 2),
         "barge_in": bool(d.get("barge_in", True)),
         "rate": float(d.get("rate", 1.05)),
@@ -4032,6 +4035,7 @@ def _write_voice_settings(patch: dict[str, Any]) -> dict[str, Any]:
 class _VoiceSettingsPatch(BaseModel):
     sensitivity: int | None = Field(default=None, ge=1, le=5)
     pause_ms: int | None = Field(default=None, ge=500, le=5000)
+    pause_ms_short: int | None = Field(default=None, ge=250, le=2500)
     barge_in: bool | None = None
     rate: float | None = Field(default=None, ge=0.5, le=2.0)
     voice: str | None = Field(default=None, max_length=80)

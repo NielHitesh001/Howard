@@ -11,7 +11,7 @@ import { isHindi, replyIn, replyLanguage } from '../lib/language';
 import { isBargeIn, isPastEcho, shouldBargeIn, STOP_WORDS } from '../lib/echo';
 import { afterReply, backoff, BANNER, isDown, type Refusal } from '../lib/refusal';
 import { checkNoAudio, checkOwnerPcm, ignoredNote, isIgnoredNote, type Verdict } from '../lib/voiceCheck';
-import { browserCutoffMs, createVadState, firstClause, oneAtATime, onlyEnglish, passesBrowserSensitivity, ringSlice, soundsFinished, stepVad, sttLanguage, toWav16k, updateVadFloor, whisperCutoffMs, type Ring } from '../lib/utterance';
+import { browserCutoffMs, createVadState, DEFAULT_PAUSE_MS_SHORT, firstClause, likelyIncomplete, oneAtATime, onlyEnglish, passesBrowserSensitivity, ringSlice, soundsFinished, stepVad, sttLanguage, toWav16k, updateVadFloor, whisperCutoffMs, type Ring } from '../lib/utterance';
 import { shouldAutoStartMic, transcriptStandbyHint } from '../lib/handsFree';
 import { useSupporter } from '../lib/early';
 import { checkKey, saveKey } from '../lib/license';
@@ -98,7 +98,8 @@ export type Settings = {
   autoListen: boolean; // start listening automatically without pressing Space
   wakeWord: boolean;
   sensitivity: number; // 1 (noisy room) .. 5 (quiet room)
-  pauseMs: number; // silence that ends your sentence
+  pauseMs: number; // ceiling silence for incomplete / trailing clauses
+  pauseMsShort: number; // fast silence cutoff for complete utterances
   bargeIn: boolean; // talking while Howard speaks interrupts it
   look: Look;
   orb: 'stark' | 'neural' | 'classic'; // stark = holographic construct (default), neural = WebGL dust, classic = filament web
@@ -121,6 +122,7 @@ const DEFAULTS: Settings = {
   wakeWord: false,
   sensitivity: 3,
   pauseMs: 1600,
+  pauseMsShort: DEFAULT_PAUSE_MS_SHORT,
   bargeIn: true,
   look: 'orb',
   orb: 'stark',
@@ -300,6 +302,7 @@ function syncVoiceSettings(s: Settings): void {
     body: JSON.stringify({
       sensitivity: s.sensitivity,
       pause_ms: s.pauseMs,
+      pause_ms_short: Math.min(s.pauseMs, s.pauseMsShort),
       barge_in: s.bargeIn,
       rate: s.rate,
       voice: s.kokoroVoice,
@@ -691,6 +694,7 @@ export function HowardPage() {
       if (
         'sensitivity' in patch ||
         'pauseMs' in patch ||
+        'pauseMsShort' in patch ||
         'bargeIn' in patch ||
         'rate' in patch ||
         'kokoroVoice' in patch ||
@@ -702,7 +706,31 @@ export function HowardPage() {
     });
 
   useEffect(() => {
-    syncVoiceSettings(settingsRef.current);
+    let hadLocalPauseShort = false;
+    try {
+      const saved = JSON.parse(localStorage.getItem('howard.settings') || '{}');
+      hadLocalPauseShort = typeof saved.pauseMsShort === 'number';
+    } catch {
+      /* ignore */
+    }
+    if (hadLocalPauseShort || typeof fetch !== 'function') {
+      syncVoiceSettings(settingsRef.current);
+      return;
+    }
+    void fetch(hub() + '/v1/howard/voice-settings', { headers: authHeaders() })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { pause_ms_short?: number } | null) => {
+        if (d && typeof d.pause_ms_short === 'number' && d.pause_ms_short !== settingsRef.current.pauseMsShort) {
+          setSettings((s) => {
+            const next = { ...s, pauseMsShort: d.pause_ms_short! };
+            settingsRef.current = next;
+            return next;
+          });
+        } else {
+          syncVoiceSettings(settingsRef.current);
+        }
+      })
+      .catch(() => syncVoiceSettings(settingsRef.current));
   }, []);
 
   const activeLocalTag = brain?.local_model || settings.localModel || 'qwen3.5:4b';
@@ -851,8 +879,9 @@ export function HowardPage() {
         isOwnerVoice(ring, speechFrom, ring.pos),
       ]).then(([{ text }, owner]) => {
         draft.resolved = true;
-        draft.finished = soundsFinished(text || '');
-        return { said: (text || '').trim(), owner };
+        const clean = (text || '').trim();
+        draft.finished = soundsFinished(clean) || (Boolean(clean) && !likelyIncomplete(clean));
+        return { said: clean, owner };
       }),
     };
     draft.heard.catch(() => undefined); // reported by finishUtterance, if it is used at all
@@ -931,6 +960,7 @@ export function HowardPage() {
     let failed = false;
     let retryMs = 0;
     let timer: number | undefined;
+    let lastWaitMs = settingsRef.current.pauseMsShort;
     let uttFrom = -1; // where this sentence starts in the mic ring buffer
     const commit = () => {
       timer = undefined;
@@ -947,7 +977,7 @@ export function HowardPage() {
       // (voice_id.MIN_SECONDS) pass there, except while a yes is pending.
       if (STOP_WORDS.test(said)) return heardRef.current(said);
       const clipEnd = ring
-        ? Math.max(from, ring.pos - ring.rate * Math.max(0, settingsRef.current.pauseMs / 1000 - 0.3))
+        ? Math.max(from, ring.pos - ring.rate * Math.max(0, lastWaitMs / 1000 - 0.3))
         : 0;
       if (
         ring &&
@@ -998,7 +1028,13 @@ export function HowardPage() {
       const p = phaseRef.current;
       if (shouldBargeIn(p, live, spokenRef.current, settingsRef.current.bargeIn)) bargeRef.current();
       const lastIsFinal = !!e.results[e.results.length - 1]?.isFinal;
-      const waitMs = browserCutoffMs(settingsRef.current.pauseMs, live, lastIsFinal);
+      const waitMs = browserCutoffMs(
+        settingsRef.current.pauseMs,
+        live,
+        lastIsFinal,
+        settingsRef.current.pauseMsShort,
+      );
+      lastWaitMs = waitMs;
       window.clearTimeout(timer);
       timer = window.setTimeout(commit, waitMs);
     };
@@ -1760,10 +1796,10 @@ export function HowardPage() {
         if (v.speech) {
           // Write it down during the pause, not after it. Finished sentences answer
           // promptly; unfinished/in-flight drafts get an extended bounded ceiling.
-          const { pauseMs } = settingsRef.current;
+          const { pauseMs, pauseMsShort } = settingsRef.current;
           const quiet = step.quietMs;
           if (quiet > DRAFT_MS && !draftRef.current && !draftsRef.current.busy()) draftRef.current = transcribe();
-          const done = quiet > whisperCutoffMs(pauseMs, draftRef.current);
+          const done = quiet > whisperCutoffMs(pauseMs, draftRef.current, pauseMsShort);
           if (done || t - v.speechStart > MAX_UTTERANCE_MS) void finishUtterance();
         }
       } else if (p === 'listening' && micAnalyserRef.current) {
@@ -2574,8 +2610,20 @@ export function HowardPage() {
             </label>
 
             <label>
-              Pause before Howard answers <output>{(settings.pauseMs / 1000).toFixed(1)} s</output>
+              Pause ceiling (mid-sentence) <output>{(settings.pauseMs / 1000).toFixed(1)} s</output>
               <input type="range" min="800" max="3000" step="100" value={settings.pauseMs} onChange={(e) => update({ pauseMs: Number(e.target.value) })} />
+            </label>
+
+            <label>
+              Quick pause (complete phrase) <output>{Math.min(settings.pauseMs, settings.pauseMsShort)} ms</output>
+              <input
+                type="range"
+                min="350"
+                max="1500"
+                step="50"
+                value={Math.min(settings.pauseMs, settings.pauseMsShort)}
+                onChange={(e) => update({ pauseMsShort: Number(e.target.value) })}
+              />
             </label>
 
             <label className="jv-check">
