@@ -93,6 +93,128 @@ export function firstClause(text: string): string {
   return text.match(/^[^.!?…।]{24,}?[^\d\s][,;:](?=\s)/)?.[0] ?? '';
 }
 
+const ABBREV_TAIL_RE = /\b(?:Mr|Mrs|Ms|Mx|Dr|Prof|Sr|Jr|St|vs|etc|e\.g|i\.e|No|Fig|Vol)\.\s*$/i;
+
+/**
+ * Drain completed sentences from a streaming LLM text buffer using the same
+ * `[.!?।]` sentence boundary family as `howard_reply_stream` (`remember_said`),
+ * without prematurely splitting decimal numbers (`3.14`) or titles (`Dr. Smith`).
+ *
+ * Unlike the old `^([\s\S]*?[.!?…।])(\s+)` check, this also flushes a completed
+ * sentence at the end of the current chunk (`\s*$`) when followed by end-of-chunk
+ * and non-numeric/non-abbreviation context, so single-sentence replies and BPE
+ * tokens ending in `.`/`?`/`!` start TTS synthesis immediately without waiting
+ * for the next token's leading space or stream close.
+ */
+export function drainCompleteSentences(buffer: string): { sentences: string[]; rest: string } {
+  const sentences: string[] = [];
+  let pending = buffer;
+
+  for (;;) {
+    // 1. Punctuation already followed by whitespace: examine earliest candidate.
+    const wsMatch = pending.match(/^([\s\S]*?[.!?…।])(\s+)/);
+    if (wsMatch) {
+      const candidate = wsMatch[1].trim();
+      const consumed = wsMatch[0].length;
+      if (
+        candidate &&
+        !ABBREV_TAIL_RE.test(candidate) &&
+        // Avoid splitting "1. " list markers with no words yet
+        /[a-z\u0900-\u097f]/i.test(candidate)
+      ) {
+        sentences.push(candidate);
+        pending = pending.slice(consumed);
+        continue;
+      }
+      // If it was an abbreviation like "Dr. ", look past it for the next real boundary.
+      const afterAbbrev = pending.slice(consumed);
+      const nextMatch = afterAbbrev.match(/^([\s\S]*?[.!?…।])(\s+)/);
+      if (nextMatch) {
+        const joined = (pending.slice(0, consumed) + nextMatch[1]).trim();
+        if (!ABBREV_TAIL_RE.test(joined) && /[a-z\u0900-\u097f]/i.test(joined)) {
+          sentences.push(joined);
+          pending = afterAbbrev.slice(nextMatch[0].length);
+          continue;
+        }
+      }
+    }
+
+    // 2. Sentence boundary right at the end of the streamed buffer (`[.!?।]\s*$`,
+    //    matching server-side `remember_said`). Guard `.` against digits (`3.` -> `3.14`),
+    //    ellipses in progress (`..`), single initials (`A.`), and abbreviations (`Dr.`).
+    const tailMatch = pending.match(/^([\s\S]*?([.!?…।]))\s*$/);
+    if (tailMatch) {
+      const candidate = tailMatch[1].trim();
+      const punct = tailMatch[2];
+      const isDot = punct === '.';
+      const safeDot =
+        !isDot ||
+        (!/\d\.$/.test(candidate) &&
+          !/\.\.$/.test(candidate) &&
+          !/(?:^|\s)[A-Z]\.$/.test(candidate) &&
+          !ABBREV_TAIL_RE.test(candidate));
+      if (candidate && safeDot && /[a-z\u0900-\u097f]{2,}/i.test(candidate)) {
+        sentences.push(candidate);
+        pending = '';
+      }
+    }
+    break;
+  }
+
+  return { sentences, rest: pending };
+}
+
+/**
+ * Decoupled two-stage sentence TTS pipeline:
+ * 1. `synthChain` runs TTS synthesis in strict FIFO sentence order (preventing
+ *    backend lock inversion on Kokoro's `_pipeline_lock` while prefetching sentence N+1
+ *    in parallel while sentence N is playing out loud).
+ * 2. `playChain` plays resulting audio clips back-to-back in order, starting clip 1
+ *    the instant clip 1 is synthesized without waiting for clip 2+.
+ */
+export function createOrderedAudioQueue<T>(opts: {
+  synthesize: (text: string, index: number) => Promise<T | null>;
+  afterSynthReady?: (clip: T | null, index: number) => Promise<void>;
+  play: (clip: T | null, text: string, index: number) => Promise<void>;
+  isCancelled?: () => boolean;
+}) {
+  let cancelled = false;
+  let count = 0;
+  let synthChain: Promise<unknown> = Promise.resolve();
+  let playChain: Promise<void> = Promise.resolve();
+  const stopped = () => cancelled || Boolean(opts.isCancelled?.());
+
+  return {
+    enqueue(text: string): void {
+      if (stopped() || !text.trim()) return;
+      const idx = count++;
+      const clipPromise = synthChain.then(
+        () => (stopped() ? null : opts.synthesize(text, idx)),
+        () => null,
+      ) as Promise<T | null>;
+      synthChain = clipPromise.then(
+        (clip) => (stopped() || !opts.afterSynthReady ? undefined : opts.afterSynthReady(clip, idx)),
+        () => undefined,
+      );
+      playChain = playChain.then(async () => {
+        if (stopped()) return;
+        const clip = await clipPromise;
+        if (stopped()) return;
+        await opts.play(clip, text, idx);
+      });
+    },
+    cancel(): void {
+      cancelled = true;
+    },
+    drain(): Promise<void> {
+      return playChain;
+    },
+    size(): number {
+      return count;
+    },
+  };
+}
+
 /** How long to stay quiet before a finished sentence is answered: well under the pause
  *  set in Settings, which stays the limit for one that sounds unfinished. */
 export const finishedPauseMs = (pauseMs: number, pauseMsShort?: number): number => {

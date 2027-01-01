@@ -11,7 +11,7 @@ import { isHindi, replyIn, replyLanguage } from '../lib/language';
 import { isBargeIn, isPastEcho, shouldBargeIn, STOP_WORDS } from '../lib/echo';
 import { afterReply, backoff, BANNER, isDown, type Refusal } from '../lib/refusal';
 import { checkNoAudio, checkOwnerPcm, ignoredNote, isIgnoredNote, type Verdict } from '../lib/voiceCheck';
-import { browserCutoffMs, createVadState, DEFAULT_PAUSE_MS_SHORT, firstClause, likelyIncomplete, oneAtATime, onlyEnglish, passesBrowserSensitivity, ringSlice, soundsFinished, stepVad, sttLanguage, toWav16k, updateVadFloor, whisperCutoffMs, type Ring } from '../lib/utterance';
+import { browserCutoffMs, createOrderedAudioQueue, createVadState, DEFAULT_PAUSE_MS_SHORT, drainCompleteSentences, firstClause, likelyIncomplete, oneAtATime, onlyEnglish, passesBrowserSensitivity, ringSlice, soundsFinished, stepVad, sttLanguage, toWav16k, updateVadFloor, whisperCutoffMs, type Ring } from '../lib/utterance';
 import { shouldAutoStartMic, transcriptStandbyHint } from '../lib/handsFree';
 import { useSupporter } from '../lib/early';
 import { checkKey, saveKey } from '../lib/license';
@@ -1200,25 +1200,21 @@ export function HowardPage() {
 
       // Sentences are voiced as soon as they complete, in order, so speech
       // starts long before the whole reply has been generated.
-      let playing: Promise<void> = Promise.resolve();
       const engine = s.engine;
-      const speak = (sentence: string) => {
-        const clean = cleanForSpeech(sentence, s.creator);
-        if (!/[a-z0-9\u0900-\u097f]/i.test(clean)) return; // Hindi-only sentences are speech too
-        const isFirstTts = !firstTtsClaimed;
-        if (isFirstTts) firstTtsClaimed = true;
-        const ttsT0 = isFirstTts ? performance.now() : 0;
-        const audio =
-          engine === 'kokoro'
-            ? synthesizeSpeech(clean, { voiceId: s.kokoroVoice, speed: s.rate, signal: abort.signal }).catch(() => null)
-            : engine === 'howard'
-              ? howardSpeech(clean, { voice: s.kokoroVoice, rate: s.rate, signal: abort.signal }).catch(() => null)
-              : null;
-        playing = playing.then(async () => {
-          if (runId !== runIdRef.current) return;
-          const blob = await audio;
-          if (runId !== runIdRef.current) return;
-          if (isFirstTts && firstTtsMs === undefined) {
+      let firstSentenceReady = false;
+      const ttsQueue = createOrderedAudioQueue<Blob>({
+        isCancelled: () => runId !== runIdRef.current || abort.signal.aborted,
+        synthesize: async (clean, idx) => {
+          const isFirstTts = idx === 0 && !firstTtsClaimed;
+          if (isFirstTts) firstTtsClaimed = true;
+          const ttsT0 = isFirstTts ? performance.now() : 0;
+          const blob =
+            engine === 'kokoro'
+              ? await synthesizeSpeech(clean, { voiceId: s.kokoroVoice, speed: s.rate, signal: abort.signal }).catch(() => null)
+              : engine === 'howard'
+                ? await howardSpeech(clean, { voice: s.kokoroVoice, rate: s.rate, signal: abort.signal }).catch(() => null)
+                : null;
+          if (isFirstTts && firstTtsMs === undefined && runId === runIdRef.current && !abort.signal.aborted) {
             firstTtsMs = Math.round(performance.now() - ttsT0);
             setLog((l) => {
               const last = l[l.length - 1];
@@ -1226,10 +1222,20 @@ export function HowardPage() {
               return [...l.slice(0, -1), { ...last, ttsMs: firstTtsMs }];
             });
           }
+          return blob;
+        },
+        play: async (blob, clean) => {
+          if (runId !== runIdRef.current || abort.signal.aborted) return;
           if (phaseRef.current !== 'speaking') go('speaking');
           if (engine !== 'browser' && blob) await playKokoro(blob, runId);
           else await playBrowser(clean, runId);
-        });
+        },
+      });
+      const speak = (sentence: string) => {
+        const clean = cleanForSpeech(sentence, s.creator);
+        if (!/[a-z0-9\u0900-\u097f]/i.test(clean)) return; // Hindi-only sentences are speech too
+        firstSentenceReady = true;
+        ttsQueue.enqueue(clean);
       };
 
       const image = (visionRef.current && visionFrame.grab()) || null; // what the camera sees now
@@ -1260,12 +1266,10 @@ export function HowardPage() {
         spokenRef.current = shown;
         replyRef.current = cleanForSpeech(full);
         setLog((l) => [...l.slice(0, -1), { ...l[l.length - 1], role: 'howard', text: shown, ttftMs: firstTokenMs }]);
-        let m: RegExpMatchArray | null;
-        while ((m = pending.match(/^([\s\S]*?[.!?…।])(\s+)/))) {
-          speak(m[1]);
-          pending = pending.slice(m[0].length);
-        }
-        const clause = pending.length === full.length ? firstClause(pending) : ''; // nothing said yet
+        const drained = drainCompleteSentences(pending);
+        for (const sent of drained.sentences) speak(sent);
+        pending = drained.rest;
+        const clause = !firstSentenceReady ? firstClause(pending) : ''; // nothing said yet
         if (clause) {
           speak(clause);
           pending = pending.slice(clause.length);
@@ -1397,8 +1401,8 @@ export function HowardPage() {
           ];
         });
       }
-      speak(pending);
-      await playing;
+      if (pending.trim()) speak(pending);
+      await ttsQueue.drain();
       if (full && runId === runIdRef.current && firstTtsMs !== undefined) {
         setLog((l) => {
           const last = l[l.length - 1];
@@ -1442,22 +1446,34 @@ export function HowardPage() {
   const announce = useCallback(
     async (text: string) => {
       const runId = ++runIdRef.current;
+      const abort = new AbortController();
+      abortRef.current = abort;
       const s = settingsRef.current;
       const shown = cleanForSpeech(text, s.creator);
       say({ role: 'howard', text: shown });
       spokenRef.current = shown;
       go('speaking');
-      for (const part of shown.match(/[^.!?…।]+[.!?…।]*\s*/g) || [shown]) {
-        if (runId !== runIdRef.current) return;
-        if (s.engine !== 'browser') {
-          const blob = await (s.engine === 'howard'
-            ? howardSpeech(part, { voice: s.kokoroVoice, rate: s.rate })
-            : synthesizeSpeech(part, { voiceId: s.kokoroVoice, speed: s.rate })).catch(() => null);
-          if (blob) await playKokoro(blob, runId);
+      const queue = createOrderedAudioQueue<Blob>({
+        isCancelled: () => runId !== runIdRef.current || abort.signal.aborted,
+        synthesize: async (part) => {
+          if (s.engine === 'browser') return null;
+          return (s.engine === 'howard'
+            ? howardSpeech(part, { voice: s.kokoroVoice, rate: s.rate, signal: abort.signal })
+            : synthesizeSpeech(part, { voiceId: s.kokoroVoice, speed: s.rate, signal: abort.signal })
+          ).catch(() => null);
+        },
+        play: async (blob, part) => {
+          if (runId !== runIdRef.current || abort.signal.aborted) return;
+          if (s.engine !== 'browser' && blob) await playKokoro(blob, runId);
           else await playBrowser(part, runId);
-        } else await playBrowser(part, runId);
+        },
+      });
+      for (const part of shown.match(/[^.!?…।]+[.!?…।]*\s*/g) || [shown]) {
+        queue.enqueue(part);
       }
+      await queue.drain();
       markSpoke();
+      if (abortRef.current === abort) abortRef.current = null;
       if (runId === runIdRef.current) resume();
     },
     [go, playBrowser, playKokoro, resume, say],

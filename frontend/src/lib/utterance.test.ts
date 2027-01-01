@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   browserCutoffMs,
+  createOrderedAudioQueue,
   createVadState,
   DEFAULT_PAUSE_MS_SHORT,
+  drainCompleteSentences,
   finishedPauseMs,
   firstClause,
   isUnfinishedUtterance,
@@ -261,5 +263,70 @@ describe('browser STT mic sensitivity gate (Bug A)', () => {
     expect(passesBrowserSensitivity(quiet, 16000, 0.003, 4)).toBe(true);
     expect(passesBrowserSensitivity(quiet, 16000, 0.003, 5)).toBe(true);
     expect(passesBrowserSensitivity(new Float32Array(0), 16000, 0.003, 1)).toBe(true);
+  });
+});
+
+describe('per-sentence TTS streaming & ordered playback queue (Task 2)', () => {
+  it('drains complete sentences on [.!?।] without splitting decimals or abbreviations', () => {
+    // Immediate flush on end-of-chunk sentence terminator (no waiting for next token space)
+    expect(drainCompleteSentences('Hello sir.')).toEqual({
+      sentences: ['Hello sir.'],
+      rest: '',
+    });
+    // Decimal in progress does NOT flush prematurely
+    expect(drainCompleteSentences('Pi is 3.')).toEqual({
+      sentences: [],
+      rest: 'Pi is 3.',
+    });
+    expect(drainCompleteSentences('Pi is 3.14 today.')).toEqual({
+      sentences: ['Pi is 3.14 today.'],
+      rest: '',
+    });
+    // Title abbreviation does NOT split mid-name
+    expect(drainCompleteSentences('Ask Dr.')).toEqual({
+      sentences: [],
+      rest: 'Ask Dr.',
+    });
+    expect(drainCompleteSentences('Ask Dr. Strange now. Everything is ready! Tail without dot')).toEqual({
+      sentences: ['Ask Dr. Strange now.', 'Everything is ready!'],
+      rest: 'Tail without dot',
+    });
+    // Devanagari danda
+    expect(drainCompleteSentences('नमस्ते सर। कैसे मदद करूँ?')).toEqual({
+      sentences: ['नमस्ते सर।', 'कैसे मदद करूँ?'],
+      rest: '',
+    });
+  });
+
+  it('starts clip 1 playback before clip 2+ finishes synthesizing and prefetches clip 2 during clip 1 playback', async () => {
+    const events: string[] = [];
+    const queue = createOrderedAudioQueue<string>({
+      synthesize: async (text, idx) => {
+        events.push(`synth-start:${idx}`);
+        await new Promise((r) => setTimeout(r, idx === 0 ? 25 : 30));
+        events.push(`synth-done:${idx}`);
+        return `audio:${text}`;
+      },
+      play: async (clip, _text, idx) => {
+        events.push(`play-start:${idx}:${clip}`);
+        await new Promise((r) => setTimeout(r, 60));
+        events.push(`play-done:${idx}`);
+      },
+    });
+
+    queue.enqueue('First sentence.');
+    queue.enqueue('Second sentence.');
+    queue.enqueue('Unpunctuated tail');
+    await queue.drain();
+
+    // Clip 0 starts playing right after synth-done:0, BEFORE synth-done:1 or synth-start:2 finishes,
+    // and synth:1 + synth:2 prefetch while play:0 is active!
+    expect(events.indexOf('play-start:0:audio:First sentence.')).toBeLessThan(events.indexOf('synth-done:1'));
+    expect(events.indexOf('synth-done:1')).toBeLessThan(events.indexOf('play-done:0'));
+    expect(events.filter((e) => e.startsWith('play-start:'))).toEqual([
+      'play-start:0:audio:First sentence.',
+      'play-start:1:audio:Second sentence.',
+      'play-start:2:audio:Unpunctuated tail',
+    ]);
   });
 });
