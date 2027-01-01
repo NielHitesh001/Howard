@@ -1,7 +1,7 @@
 // Supporter key verification (disabled by default — upstream public key removed).
 // Set PUBLIC_KEY to your own Ed25519 public key if you ever issue offline keys.
 export const PUBLIC_KEY = '';
-const STORE = 'ultron.license';
+const STORE = 'howard.license';
 const GRACE_MS = 3 * 864e5; // a few days to renew after the month ends
 
 export type License = { who: string; exp: string };

@@ -16,10 +16,10 @@ import pytest
 # mode can't change afterwards.
 sys.coinit_flags = 0
 
-# Set BEFORE importing ultron.core.config: DEFAULT_CONFIG_DIR /
+# Set BEFORE importing howard.core.config: DEFAULT_CONFIG_DIR /
 # DEFAULT_CONFIG_PATH are resolved once at import time (the install-script
 # model, where OPENJARVIS_HOME is set before the process starts). Without
-# this, the very first import of ultron.core.config in the session --
+# this, the very first import of howard.core.config in the session --
 # this file imports it below, and it's transitively imported by nearly
 # everything -- permanently binds those constants (and the ~45 modules that
 # reference them) to the developer's real ~/.openjarvis for the rest of the
@@ -36,9 +36,9 @@ os.environ["OPENJARVIS_HOME"] = str(_TEST_HOME)
 # it before config.py and its import-time constants are initialized.
 os.environ.pop("OPENJARVIS_CONFIG", None)
 
-from ultron.core.config import GpuInfo, HardwareInfo, load_config  # noqa: E402
-from ultron.core.events import EventBus, reset_event_bus  # noqa: E402
-from ultron.core.registry import (  # noqa: E402
+from howard.core.config import GpuInfo, HardwareInfo, load_config  # noqa: E402
+from howard.core.events import EventBus, reset_event_bus  # noqa: E402
+from howard.core.registry import (  # noqa: E402
     AgentRegistry,
     BenchmarkRegistry,
     ChannelRegistry,
@@ -389,21 +389,21 @@ def written_sidecar(sidecar_path: Path, sample_sidecar_payload: dict) -> Path:
 @pytest.fixture(autouse=True)
 def _testclient_is_local():
     """TestClient sends Host: testserver; treat it as this Mac."""
-    from ultron.server import ultron_brain
+    from howard.server import howard_brain
 
-    ultron_brain._LOCAL_HOSTS.add("testserver")
+    howard_brain._LOCAL_HOSTS.add("testserver")
     yield
-    ultron_brain._LOCAL_HOSTS.discard("testserver")
+    howard_brain._LOCAL_HOSTS.discard("testserver")
 
 
 @pytest.fixture(autouse=True)
 def _reset_omniroute_cooldown():
-    """Clear ultron_brain's dead-OmniRoute cooldown between tests so an
+    """Clear howard_brain's dead-OmniRoute cooldown between tests so an
     unmocked ConnectError in one test never skips OmniRoute in a later test."""
-    mod = sys.modules.get("ultron.server.ultron_brain")
+    mod = sys.modules.get("howard.server.howard_brain")
     if mod is not None:
         mod._OMNIROUTE_DOWN_UNTIL = 0.0
     yield
-    mod = sys.modules.get("ultron.server.ultron_brain")
+    mod = sys.modules.get("howard.server.howard_brain")
     if mod is not None:
         mod._OMNIROUTE_DOWN_UNTIL = 0.0

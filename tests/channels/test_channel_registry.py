@@ -6,8 +6,8 @@ from typing import List
 
 import pytest
 
-from ultron.channels._stubs import BaseChannel, ChannelHandler, ChannelStatus
-from ultron.core.registry import ChannelRegistry
+from howard.channels._stubs import BaseChannel, ChannelHandler, ChannelStatus
+from howard.core.registry import ChannelRegistry
 
 
 class TestChannelRegistry:

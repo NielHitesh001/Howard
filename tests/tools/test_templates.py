@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ultron.tools.templates.loader import ToolTemplate, discover_templates
+from howard.tools.templates.loader import ToolTemplate, discover_templates
 
 
 class TestToolTemplate:

@@ -10,14 +10,14 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from ultron.server import (
+from howard.server import (
     _macos_desktop,
     app_tracker,
     assistant_tools,
     browser_control,
     desktop_control,
     pc_control,
-    ultron_brain,
+    howard_brain,
 )
 
 
@@ -232,9 +232,9 @@ def test_mac_desktop_control_enabled_and_safety(
 ) -> None:
     _no_windll(monkeypatch)
     monkeypatch.setattr(sys, "platform", "darwin")
-    monkeypatch.delenv("ULTRON_DISABLE_DESKTOP_CONTROL", raising=False)
+    monkeypatch.delenv("HOWARD_DISABLE_DESKTOP_CONTROL", raising=False)
 
-    assert ultron_brain.desktop_control_enabled() is True
+    assert howard_brain.desktop_control_enabled() is True
     assert desktop_control._use_macos() is True
     assert _macos_desktop._risky_combo("cmd+q") is True
     assert _macos_desktop._risky_combo("cmd+w") is True

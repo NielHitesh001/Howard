@@ -63,7 +63,7 @@ pub fn allowed_roots() -> Vec<PathBuf> {
         home.join("Downloads"),
         home.join(".openjarvis").join("workspace"),
     ];
-    if let Ok(extra) = std::env::var("ULTRON_ALLOWED_DIRS") {
+    if let Ok(extra) = std::env::var("HOWARD_ALLOWED_DIRS") {
         for part in extra.split(':') {
             let trimmed = part.trim();
             if !trimmed.is_empty() {
@@ -99,11 +99,11 @@ pub fn is_secret_path(path: &Path) -> bool {
     false
 }
 
-/// Read-only allow-listed directories loaded from `~/.openjarvis/projects.json` and `ULTRON_READONLY_DIRS`.
+/// Read-only allow-listed directories loaded from `~/.openjarvis/projects.json` and `HOWARD_READONLY_DIRS`.
 pub fn read_only_roots() -> Vec<PathBuf> {
     let home = PathBuf::from(super::home_dir());
     let mut roots: Vec<PathBuf> = Vec::new();
-    let cfg_path = std::env::var("ULTRON_PROJECTS_CONFIG")
+    let cfg_path = std::env::var("HOWARD_PROJECTS_CONFIG")
         .ok()
         .filter(|s| !s.trim().is_empty())
         .map(PathBuf::from)
@@ -130,7 +130,7 @@ pub fn read_only_roots() -> Vec<PathBuf> {
             }
         }
     }
-    if let Ok(extra) = std::env::var("ULTRON_READONLY_DIRS") {
+    if let Ok(extra) = std::env::var("HOWARD_READONLY_DIRS") {
         for part in extra.split(':') {
             let trimmed = part.trim();
             if !trimmed.is_empty() {
@@ -1008,7 +1008,7 @@ end tell"#;
                 }
             }
             ("notes", "create") => {
-                let title = esc(a.get("title").and_then(|v| v.as_str()).unwrap_or("Ultron Note"));
+                let title = esc(a.get("title").and_then(|v| v.as_str()).unwrap_or("Howard Note"));
                 let body = esc(a.get("body").and_then(|v| v.as_str()).unwrap_or(""));
                 let script = format!(
                     r#"tell application "Notes" to make new note at folder "Notes" with properties {{name:"{title}", body:"{body}"}}"#
@@ -1238,20 +1238,20 @@ mod tests {
 
     #[test]
     fn read_only_roots_allow_read_and_reject_write() {
-        let tmp = std::env::temp_dir().join("ultron_ro_sandbox_test");
+        let tmp = std::env::temp_dir().join("howard_ro_sandbox_test");
         let _ = std::fs::create_dir_all(&tmp);
         let sample = tmp.join("README.md");
         let _ = std::fs::write(&sample, "hello");
-        let prev = std::env::var("ULTRON_READONLY_DIRS").ok();
-        std::env::set_var("ULTRON_READONLY_DIRS", tmp.to_string_lossy().as_ref());
+        let prev = std::env::var("HOWARD_READONLY_DIRS").ok();
+        std::env::set_var("HOWARD_READONLY_DIRS", tmp.to_string_lossy().as_ref());
 
         let ro_ok = resolve_sandboxed_path_with_mode(sample.to_string_lossy().as_ref(), true);
         let rw_err = resolve_sandboxed_path_with_mode(sample.to_string_lossy().as_ref(), false);
         let shell_err = macos_shell_exec("pwd".into(), Some(tmp.to_string_lossy().into_owned()), false);
 
         match prev {
-            Some(v) => std::env::set_var("ULTRON_READONLY_DIRS", v),
-            None => std::env::remove_var("ULTRON_READONLY_DIRS"),
+            Some(v) => std::env::set_var("HOWARD_READONLY_DIRS", v),
+            None => std::env::remove_var("HOWARD_READONLY_DIRS"),
         }
         let _ = std::fs::remove_dir_all(&tmp);
 

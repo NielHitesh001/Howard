@@ -1,12 +1,12 @@
-site_name: Ultron
-site_url: https://NielHitesh001.github.io/OpenUltron/
+site_name: Howard
+site_url: https://NielHitesh001.github.io/Howard/
 site_description: Personal AI, On Personal Devices
-site_author: Ultron Contributors
+site_author: Howard Contributors
 repo_url: https://github.com/NielHitesh001/Howard
 repo_name: NielHitesh001/Howard
 edit_uri: edit/main/docs/
 
-copyright: Copyright &copy; 2026 Ultron Contributors
+copyright: Copyright &copy; 2026 Howard Contributors
 
 theme:
   name: material

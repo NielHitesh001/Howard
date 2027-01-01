@@ -1,6 +1,6 @@
 """Tests for speech configuration."""
 
-from ultron.core.config import SpeechConfig, UltronConfig
+from howard.core.config import SpeechConfig, HowardConfig
 
 
 def test_speech_config_defaults():
@@ -12,15 +12,15 @@ def test_speech_config_defaults():
     assert cfg.compute_type == "float16"
 
 
-def test_ultron_config_has_speech():
-    cfg = UltronConfig()
+def test_howard_config_has_speech():
+    cfg = HowardConfig()
     assert hasattr(cfg, "speech")
     assert isinstance(cfg.speech, SpeechConfig)
     assert cfg.speech.backend == "auto"
 
 
-def test_ultron_system_has_speech_backend():
-    """UltronSystem has a speech_backend attribute."""
-    from ultron.system import UltronSystem
+def test_howard_system_has_speech_backend():
+    """HowardSystem has a speech_backend attribute."""
+    from howard.system import HowardSystem
 
-    assert "speech_backend" in UltronSystem.__dataclass_fields__
+    assert "speech_backend" in HowardSystem.__dataclass_fields__

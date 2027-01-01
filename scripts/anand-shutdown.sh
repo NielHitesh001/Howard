@@ -12,8 +12,8 @@ for arg in "$@"; do
     -h|--help)
       echo "Usage: Anand"
       echo ""
-      echo "  Force-shut down the entire OpenUltron stack:"
-      echo "  Ultron API (:8000), Vite HUD (:5173), OmniRoute (:20128), Ollama (:11434), and Ultron desktop."
+      echo "  Force-shut down the entire Howard stack:"
+      echo "  Howard API (:8000), Vite HUD (:5173), OmniRoute (:20128), Ollama (:11434), and Howard desktop."
       exit 0
       ;;
     *)
@@ -52,18 +52,18 @@ stop_port() {
   fi
 }
 
-echo "Force-shutting down OpenUltron stack..."
+echo "Force-shutting down Howard stack..."
 
-# 1. Ultron backend
+# 1. Howard backend
 if [[ -f "$STATE_DIR/server.pid" ]]; then
   spid="$(cat "$STATE_DIR/server.pid" 2>/dev/null || true)"
   if [[ -n "$spid" ]] && kill -0 "$spid" 2>/dev/null; then
-    echo "-> Force-stopping Ultron backend (PID $spid)..."
+    echo "-> Force-stopping Howard backend (PID $spid)..."
     kill_pids_force "$spid"
   fi
   rm -f "$STATE_DIR/server.pid"
 fi
-stop_port "$BACKEND_PORT" "Ultron API"
+stop_port "$BACKEND_PORT" "Howard API"
 
 # 2. Vite HUD
 if [[ -f "$STATE_DIR/vite.pid" ]]; then
@@ -79,15 +79,15 @@ stop_port "$FRONTEND_PORT" "Vite HUD"
 # 3. OmniRoute
 stop_port "$OMNIROUTE_PORT" "OmniRoute"
 
-# 4. Ultron desktop app / overlay (if running)
-pkill -9 -f "openjarvis-desktop|ultron_desktop" 2>/dev/null || true
+# 4. Howard desktop app / overlay (if running)
+pkill -9 -f "openjarvis-desktop|howard_desktop" 2>/dev/null || true
 
 # 5. Ollama (frees Metal VRAM)
 stop_port "$OLLAMA_PORT" "Ollama"
 
 # Final port check
 echo ""
-for pair in "Ultron:$BACKEND_PORT" "HUD:$FRONTEND_PORT" "OmniRoute:$OMNIROUTE_PORT" "Ollama:$OLLAMA_PORT"; do
+for pair in "Howard:$BACKEND_PORT" "HUD:$FRONTEND_PORT" "OmniRoute:$OMNIROUTE_PORT" "Ollama:$OLLAMA_PORT"; do
   name="${pair%%:*}"
   port="${pair##*:}"
   if lsof -iTCP:"$port" -sTCP:LISTEN -n -P >/dev/null 2>&1; then

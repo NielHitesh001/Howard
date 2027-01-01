@@ -8,12 +8,12 @@ import pytest
 
 pytest.importorskip("fastapi")
 
-from ultron.server import assistant_tools, ultron_safety  # noqa: E402
+from howard.server import assistant_tools, howard_safety  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
 def own_db(monkeypatch, tmp_path):
-    monkeypatch.setattr(ultron_safety, "DB_PATH", tmp_path / "ultron.db")
+    monkeypatch.setattr(howard_safety, "DB_PATH", tmp_path / "howard.db")
 
 
 def remind(text, **when):
@@ -27,7 +27,7 @@ def pending():
 
 
 def due(text):
-    with ultron_safety.db() as con:
+    with howard_safety.db() as con:
         row = con.execute("SELECT due FROM reminders WHERE text=?", (text,)).fetchone()
     return datetime.fromtimestamp(row[0])
 

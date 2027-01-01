@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from ultron import owner_lock
+from howard import owner_lock
 
 
 @pytest.fixture(autouse=True)
@@ -42,28 +42,28 @@ def test_gate_only_bites_owner_tools_when_locked():
 def test_routes_and_run_tool_gate(monkeypatch, tmp_path):
     from fastapi.testclient import TestClient
 
-    from ultron.server import ultron_brain
+    from howard.server import howard_brain
 
     monkeypatch.setattr(owner_lock, "KEY", tmp_path / "owner.key")
     app = __import__("fastapi").FastAPI()
-    app.include_router(ultron_brain.ultron_router)
+    app.include_router(howard_brain.howard_router)
     c = TestClient(app)
     h = {"origin": "http://localhost:5173", "host": "localhost"}
 
-    assert c.get("/v1/ultron/owner", headers=h).json() == {"locked": False}
-    key = c.post("/v1/ultron/owner", headers=h).json()["key"]
-    assert c.get("/v1/ultron/owner", headers=h).json() == {"locked": True}
+    assert c.get("/v1/howard/owner", headers=h).json() == {"locked": False}
+    key = c.post("/v1/howard/owner", headers=h).json()["key"]
+    assert c.get("/v1/howard/owner", headers=h).json() == {"locked": True}
 
     # Locked, no key header: self_dev is refused before it ever dispatches.
     owner_lock.owner_ok.set(False)
-    out = ultron_brain._run_tool_raw("c", "self_dev", {"action": "list"})
+    out = howard_brain._run_tool_raw("c", "self_dev", {"action": "list"})
     assert "Owner lock is on" in out
 
     # Locked, no key header: DELETE /owner is refused with 403 (A9).
-    assert c.request("DELETE", "/v1/ultron/owner", headers=h).status_code == 403
-    assert c.get("/v1/ultron/owner", headers=h).json() == {"locked": True}
+    assert c.request("DELETE", "/v1/howard/owner", headers=h).status_code == 403
+    assert c.get("/v1/howard/owner", headers=h).json() == {"locked": True}
 
     # With the owner key header: DELETE /owner unlocks it.
-    assert c.request("DELETE", "/v1/ultron/owner", headers={**h, "x-ultron-owner": key}).status_code == 200
-    assert c.get("/v1/ultron/owner", headers=h).json() == {"locked": False}
+    assert c.request("DELETE", "/v1/howard/owner", headers={**h, "x-howard-owner": key}).status_code == 200
+    assert c.get("/v1/howard/owner", headers=h).json() == {"locked": False}
     assert owner_lock.verify(key) is False

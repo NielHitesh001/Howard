@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
-from ultron.agents.native_react import REACT_SYSTEM_PROMPT, NativeReActAgent
+from howard.agents.native_react import REACT_SYSTEM_PROMPT, NativeReActAgent
 
 
 class _StubEngine:
@@ -71,12 +71,12 @@ class TestReactSystemPromptPlaceholder:
 class TestSystemBuilderCapturesFewShot:
     def test_skill_manager_examples_stored_on_system(self, tmp_path):
         """SystemBuilder.build() pulls examples from SkillManager and
-        stashes them on the UltronSystem instance for _run_agent to
+        stashes them on the HowardSystem instance for _run_agent to
         forward to tool-using agents."""
 
-        from ultron.skills.manager import SkillManager
-        from ultron.skills.overlay import SkillOverlay, write_overlay
-        from ultron.skills.types import SkillManifest
+        from howard.skills.manager import SkillManager
+        from howard.skills.overlay import SkillOverlay, write_overlay
+        from howard.skills.types import SkillManifest
 
         # Build an overlay so the manager picks up real few-shot examples
         overlay_dir = tmp_path / "overlays"
@@ -92,7 +92,7 @@ class TestSystemBuilderCapturesFewShot:
             overlay_dir,
         )
 
-        from ultron.core.events import EventBus
+        from howard.core.events import EventBus
 
         mgr = SkillManager(bus=EventBus(), overlay_dir=overlay_dir)
         mgr._skills["seeded-skill"] = SkillManifest(
@@ -114,8 +114,8 @@ class TestRunAgentForwardsExamples:
         agent_kwargs when the agent class has accepts_tools=True."""
         from unittest.mock import patch
 
-        from ultron.agents._stubs import AgentResult
-        from ultron.system import UltronSystem
+        from howard.agents._stubs import AgentResult
+        from howard.system import HowardSystem
 
         captured_kwargs: dict = {}
 
@@ -128,8 +128,8 @@ class TestRunAgentForwardsExamples:
             def run(self, query, context=None, **kw):
                 return AgentResult(content="ok", turns=1)
 
-        # Build a minimal UltronSystem with the captured examples
-        system = UltronSystem.__new__(UltronSystem)
+        # Build a minimal HowardSystem with the captured examples
+        system = HowardSystem.__new__(HowardSystem)
         system.config = MagicMock()
         system.config.intelligence.temperature = 0.0
         system.config.intelligence.max_tokens = 100
@@ -149,7 +149,7 @@ class TestRunAgentForwardsExamples:
         system._mcp_clients = []
 
         with patch(
-            "ultron.core.registry.AgentRegistry.get",
+            "howard.core.registry.AgentRegistry.get",
             return_value=_CapturingAgent,
         ):
             system._run_agent(

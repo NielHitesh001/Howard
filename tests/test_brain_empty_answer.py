@@ -8,7 +8,7 @@ import json
 import httpx
 import pytest
 
-from ultron.server import ultron_brain as b
+from howard.server import howard_brain as b
 
 NVIDIA = "https://integrate.api.nvidia.com/v1/chat/completions"
 OPENROUTER = "https://openrouter.ai/api/v1/chat/completions"

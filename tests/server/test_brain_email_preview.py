@@ -6,7 +6,7 @@ import email
 
 import pytest
 
-from ultron.server.ultron_brain import _preview
+from howard.server.howard_brain import _preview
 
 
 @pytest.mark.parametrize(

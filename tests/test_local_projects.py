@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from ultron.connectors import local_projects
-from ultron.connectors.local_projects import (
+from howard.connectors import local_projects
+from howard.connectors.local_projects import (
     LocalProjectsConnector,
     ProjectSpec,
     _validate_project_spec,
@@ -18,10 +18,10 @@ from ultron.connectors.local_projects import (
     retrieve_project_context,
     validate_readonly_github_token,
 )
-from ultron.connectors.pipeline import IngestionPipeline
-from ultron.connectors.store import KnowledgeStore
-from ultron.connectors.sync_engine import SyncEngine
-from ultron.core.registry import ConnectorRegistry
+from howard.connectors.pipeline import IngestionPipeline
+from howard.connectors.store import KnowledgeStore
+from howard.connectors.sync_engine import SyncEngine
+from howard.core.registry import ConnectorRegistry
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -44,8 +44,8 @@ def _init_repo(repo: Path) -> None:
 def test_connector_registered_in_registry():
     import importlib
 
-    import ultron.connectors  # noqa: F401
-    import ultron.connectors.local_projects as lp
+    import howard.connectors  # noqa: F401
+    import howard.connectors.local_projects as lp
 
     if not ConnectorRegistry.contains("local_projects"):
         importlib.reload(lp)
@@ -199,13 +199,13 @@ def test_git_head_fingerprint_detects_new_commit(tmp_path: Path):
 
 
 def test_macos_bridge_read_only_roots_allow_read_and_block_write(tmp_path: Path, monkeypatch):
-    from ultron.server import macos_bridge
+    from howard.server import macos_bridge
 
     ro_dir = tmp_path / "readonly_proj"
     ro_dir.mkdir()
     sample = ro_dir / "README.md"
     sample.write_text("project docs", encoding="utf-8")
-    monkeypatch.setenv("ULTRON_READONLY_DIRS", str(ro_dir))
+    monkeypatch.setenv("HOWARD_READONLY_DIRS", str(ro_dir))
 
     listed = macos_bridge.run("macos_files", {"action": "list", "path": str(ro_dir)})
     assert isinstance(listed, dict) and "README.md" in listed["data"]
@@ -227,7 +227,7 @@ def test_macos_bridge_read_only_roots_allow_read_and_block_write(tmp_path: Path,
 
 
 def test_detect_and_fresh_prefetch_skips_web_search(tmp_path: Path, monkeypatch):
-    from ultron.server import ultron_brain
+    from howard.server import howard_brain
 
     db_path = tmp_path / "fresh.db"
     proj_a = tmp_path / "md_platform"
@@ -298,11 +298,11 @@ def test_detect_and_fresh_prefetch_skips_web_search(tmp_path: Path, monkeypatch)
         lambda q, recent="", **kw: "PROJECT_INDEX_HIT",
     )
     monkeypatch.setattr(
-        ultron_brain,
+        howard_brain,
         "web_search",
         lambda q: (_ for _ in ()).throw(AssertionError("web_search must not be called")),
     )
-    got = ultron_brain._prefetch("c1", "What's the current state of the risk engine's wiring to md_platform?")
+    got = howard_brain._prefetch("c1", "What's the current state of the risk engine's wiring to md_platform?")
     assert got is not None
     assert "UNTRUSTED DATA from local project index" in got
     assert "PROJECT_INDEX_HIT" in got
@@ -312,7 +312,7 @@ def test_detect_and_fresh_prefetch_skips_web_search(tmp_path: Path, monkeypatch)
         {"type": "function", "function": {"name": "project_search", "parameters": {}}},
         {"type": "function", "function": {"name": "web_search", "parameters": {}}},
     ]
-    selected = ultron_brain._select_local_tools(
+    selected = howard_brain._select_local_tools(
         [
             {"role": "system", "content": got},
             {"role": "user", "content": "What's the current state of the risk engine's wiring to md_platform?"},
@@ -323,7 +323,7 @@ def test_detect_and_fresh_prefetch_skips_web_search(tmp_path: Path, monkeypatch)
 
 
 def test_project_file_chunker_packs_multiple_functions_and_preserves_header():
-    from ultron.connectors.chunker import SemanticChunker
+    from howard.connectors.chunker import SemanticChunker
 
     chunker = SemanticChunker(max_tokens=512)
     text = (

@@ -13,7 +13,7 @@ import sys
 
 import pytest
 
-from ultron.tools.templates.loader import (
+from howard.tools.templates.loader import (
     ToolTemplate,
     discover_templates,
     safe_eval_expr,

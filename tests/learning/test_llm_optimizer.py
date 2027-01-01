@@ -1,4 +1,4 @@
-"""Tests for ultron.optimize.llm_optimizer module."""
+"""Tests for howard.optimize.llm_optimizer module."""
 
 from __future__ import annotations
 
@@ -8,11 +8,11 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from ultron.core.types import StepType, Trace, TraceStep
-from ultron.evals.core.backend import InferenceBackend
-from ultron.evals.core.types import RunSummary
-from ultron.learning.optimize.llm_optimizer import LLMOptimizer
-from ultron.learning.optimize.types import (
+from howard.core.types import StepType, Trace, TraceStep
+from howard.evals.core.backend import InferenceBackend
+from howard.evals.core.types import RunSummary
+from howard.learning.optimize.llm_optimizer import LLMOptimizer
+from howard.learning.optimize.types import (
     SampleScore,
     SearchDimension,
     SearchSpace,

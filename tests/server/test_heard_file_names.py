@@ -2,7 +2,7 @@
 
 import pytest
 
-from ultron.server import ultron_brain
+from howard.server import howard_brain
 
 
 @pytest.mark.parametrize(
@@ -16,4 +16,4 @@ from ultron.server import ultron_brain
 )
 def test_a_file_name_said_aloud_names_a_file(heard: str, fixed: str) -> None:
     # "config dot ts" names nothing on screen, so nothing can be clicked.
-    assert ultron_brain._fix_heard(heard) == fixed
+    assert howard_brain._fix_heard(heard) == fixed

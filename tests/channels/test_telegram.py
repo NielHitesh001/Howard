@@ -12,10 +12,10 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from tests.channels.channel_test_helpers import make_common_channel_tests
-from ultron.channels._stubs import ChannelStatus
-from ultron.channels.telegram import TelegramChannel
-from ultron.core.events import EventBus, EventType
-from ultron.core.registry import ChannelRegistry
+from howard.channels._stubs import ChannelStatus
+from howard.channels.telegram import TelegramChannel
+from howard.core.events import EventBus, EventType
+from howard.core.registry import ChannelRegistry
 
 
 @pytest.fixture(autouse=True)
@@ -38,8 +38,8 @@ def test_configured_allowlist_gates_handlers_and_events(
     tmp_path, monkeypatch, allowlist, accepted
 ):
     """Follow TOML -> builder -> adapter -> inbound dispatch without a bot API."""
-    from ultron.core.config import load_config
-    from ultron.system.builder import SystemBuilder
+    from howard.core.config import load_config
+    from howard.system.builder import SystemBuilder
 
     config_path = tmp_path / "config.toml"
     config_path.write_text(
@@ -512,7 +512,7 @@ class TestDisconnectStopsRealListener:
                 },
             ),
             patch(
-                "ultron.channels.telegram.asyncio.new_event_loop",
+                "howard.channels.telegram.asyncio.new_event_loop",
                 side_effect=make_event_loop,
             ),
         ):
@@ -660,7 +660,7 @@ class TestAllowedChatIds:
 
     def _invoke_handle_msg(self, ch: TelegramChannel, chat_id: str, text: str = "hi"):
         """Simulate _poll_loop dispatching a message without starting a thread."""
-        from ultron.channels._stubs import ChannelMessage
+        from howard.channels._stubs import ChannelMessage
 
         cm = ChannelMessage(
             channel="telegram",
@@ -727,7 +727,7 @@ class TestChannelAgentWiring:
         received = []
         ch.on_message(lambda cm: received.append(cm))
 
-        from ultron.channels._stubs import ChannelMessage
+        from howard.channels._stubs import ChannelMessage
 
         cm = ChannelMessage(
             channel="telegram",
@@ -750,7 +750,7 @@ class TestChannelAgentWiring:
         ch.on_message(lambda cm: calls_a.append(cm))
         ch.on_message(lambda cm: calls_b.append(cm))
 
-        from ultron.channels._stubs import ChannelMessage
+        from howard.channels._stubs import ChannelMessage
 
         cm = ChannelMessage(
             channel="telegram",

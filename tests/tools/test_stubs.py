@@ -6,13 +6,13 @@ import json
 
 import pytest
 
-from ultron.core.events import EventBus, EventType
-from ultron.core.types import ToolCall, ToolResult
-from ultron.security.audit import AuditLogger
-from ultron.security.capabilities import DEFAULT_TOOL_CAPABILITIES
-from ultron.security.types import ThreatLevel
-from ultron.tools._stubs import BaseTool, ToolExecutor, ToolSpec
-from ultron.tools.code_interpreter import CodeInterpreterTool
+from howard.core.events import EventBus, EventType
+from howard.core.types import ToolCall, ToolResult
+from howard.security.audit import AuditLogger
+from howard.security.capabilities import DEFAULT_TOOL_CAPABILITIES
+from howard.security.types import ThreatLevel
+from howard.tools._stubs import BaseTool, ToolExecutor, ToolSpec
+from howard.tools.code_interpreter import CodeInterpreterTool
 
 # ---------------------------------------------------------------------------
 # Helpers

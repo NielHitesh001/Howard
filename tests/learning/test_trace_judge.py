@@ -1,11 +1,11 @@
-"""Tests for ultron.optimize.feedback.judge module."""
+"""Tests for howard.optimize.feedback.judge module."""
 
 from __future__ import annotations
 
 from unittest.mock import MagicMock
 
-from ultron.core.types import StepType, Trace, TraceStep
-from ultron.learning.optimize.feedback.judge import TraceJudge, _parse_score
+from howard.core.types import StepType, Trace, TraceStep
+from howard.learning.optimize.feedback.judge import TraceJudge, _parse_score
 
 # ---------------------------------------------------------------------------
 # _parse_score unit tests

@@ -1,6 +1,6 @@
 <div align="center">
 
-# Howard (Open Ultron)
+# Howard
 
 ### Local-first, macOS-only AI voice assistant, native desktop automation bridge, and multi-project engineering companion.
 
@@ -17,7 +17,7 @@
 
 ## macOS-Only Compatibility
 
-> **Important:** **Howard (Open Ultron) is built exclusively for macOS.** Windows, Linux, Android, and mobile companion features have been intentionally removed.
+> **Important:** **Howard is built exclusively for macOS.** Windows, Linux, Android, and mobile companion features have been intentionally removed.
 
 - **Supported OS:** macOS 13 (Ventura) or newer (macOS 14 Sonoma / macOS 15 Sequoia recommended).
 - **Architecture:** Apple Silicon (`arm64` — M1/M2/M3/M4/M5 with Metal GPU acceleration recommended); Intel Macs (`x86_64`) are also supported.
@@ -32,14 +32,14 @@
 
 ## Overview
 
-**Howard (Open Ultron)** is a private, local-first voice and desktop AI assistant built natively for **macOS**. It combines a real-time holographic web/Tauri HUD, preloaded local neural TTS, adaptive speech endpointing, native macOS Accessibility/AppleScript automation, read-only multi-repository awareness, and hot-swappable local Ollama models — all running on `127.0.0.1` with zero subscription fees.
+**Howard** is a private, local-first voice and desktop AI assistant built natively for **macOS**. It combines a real-time holographic web/Tauri HUD, preloaded local neural TTS, adaptive speech endpointing, native macOS Accessibility/AppleScript automation, read-only multi-repository awareness, and hot-swappable local Ollama models — all running on `127.0.0.1` with zero subscription fees.
 
 ---
 
 ## Key Capabilities
 
 - **Real-Time Voice HUD & Adaptive Endpointing:** Supports browser SpeechRecognition and local `faster-whisper`, backed by an asymmetric rolling noise-floor VAD with onset/sustain hysteresis and automatic pause extension for unfinished utterances.
-- **Preloaded Local Neural TTS:** Defaults to **Kokoro** preloaded at server startup (sub-second first spoken response, fully local) with selectable **Ultron metallic voice** (Edge-TTS + DSP) and synced speed/voice controls across HUD and desktop.
+- **Preloaded Local Neural TTS:** Defaults to **Kokoro** preloaded at server startup (sub-second first spoken response, fully local) with selectable **Howard metallic voice** (Edge-TTS + DSP) and synced speed/voice controls across HUD and desktop.
 - **Plug-In Local Model Hot-Swapping:** Runs `qwen3.5:4b` by default and lets you swap live to any installed Ollama model (`7B`, `9B`, `14B`, etc.) from HUD Settings, REST API, or voice (`"Switch to 7B model"` / `"Switch back to default model"`) with **zero server restart**.
 - **Sub-20 ms Instant Command Fast-Path:** Local regex fast-path for time, date, volume, brightness, media, app launch, Vision/Pilot toggles, and model switching — including narrow leading-filler & false-start repair stripping (`"Um, uh, open Calculator"`, `"Turn on vision mode, wait no, what day is today"`).
 - **Native macOS Automation & Safety Bridge:** Dual Rust/Tauri (`NSWorkspace`, `CGEvent`, `AXUIElement`) and Python bridge with macOS TCC permission diagnostics (with System Settings deep links), Apple Vision OCR, Mail/Calendar/Notes/Reminders integration, system controls, and confirmation gates for destructive actions.
@@ -57,8 +57,8 @@ Voice / Text / Camera
   HUD (Vite :5173 / Tauri App)
         │
         ▼
-  Ultron Server (127.0.0.1:8000)
-   ├── Voice Pipeline ─── Faster-Whisper STT · WeSpeaker Voice ID · Preloaded Kokoro / Ultron TTS
+  Howard Server (127.0.0.1:8000)
+   ├── Voice Pipeline ─── Faster-Whisper STT · WeSpeaker Voice ID · Preloaded Kokoro / Howard TTS
    ├── Brain Router  ─── _INSTANT fast-path → OmniRoute (:20128, optional cloud) → Ollama (:11434, local)
    ├── macOS Bridge  ─── Rust/Tauri AppKit + Accessibility + AppleScript + Sandboxed File/Shell Guard
    └── Project Index ─── Background SyncScheduler + .git/HEAD Watcher → SQLite FTS5 KnowledgeStore
@@ -76,14 +76,14 @@ Voice / Text / Camera
 | **[uv](https://docs.astral.sh/uv/getting-started/installation/)** + Python 3.11–3.13 | Backend environment & server |
 | **[Node.js](https://nodejs.org) 22+** | Frontend HUD (`Vite`) & optional `OmniRoute` |
 | **[Ollama](https://ollama.com/download)** | Local LLM inference (`qwen3.5:4b` default) |
-| **[Rust](https://rustup.rs)** (optional) | Building the native Tauri `Ultron.app` bundle |
+| **[Rust](https://rustup.rs)** (optional) | Building the native Tauri `Howard.app` bundle |
 
 ### 1. Clone & Install
 
 ```bash
 git clone https://github.com/NielHitesh001/Howard.git
 cd Howard
-uv sync --extra desktop --extra voice --extra ultron-desktop --extra browser
+uv sync --extra desktop --extra voice --extra howard-desktop --extra browser
 cd frontend && npm install && cd ..
 ```
 
@@ -107,10 +107,10 @@ ln -sf "$(pwd)/scripts/anand-shutdown.sh" "$HOME/.local/bin/Anand"
 
 | Command | Action |
 |---|---|
-| `Dev` | Starts Ollama (`:11434`), Ultron API + OmniRoute (`:8000` / `:20128`), and Vite HUD (`:5173`), then opens `http://localhost:5173/ultron`. |
+| `Dev` | Starts Ollama (`:11434`), Howard API + OmniRoute (`:8000` / `:20128`), and Vite HUD (`:5173`), then opens `http://localhost:5173/howard`. |
 | `Dev --no-open` | Starts the full stack without opening a browser tab. |
 | `Dev status` | Prints running/stopped status for all 4 local services. |
-| `Anand` | Force-stops Ultron API, Vite HUD, OmniRoute, desktop overlay, and Ollama (`SIGTERM` → `SIGKILL`), freeing Metal VRAM cleanly. |
+| `Anand` | Force-stops Howard API, Vite HUD, OmniRoute, desktop overlay, and Ollama (`SIGTERM` → `SIGKILL`), freeing Metal VRAM cleanly. |
 
 ---
 
@@ -134,8 +134,8 @@ Switch models in any of three ways:
    - *"Switch back to default model"* (returns to `qwen3.5:4b`)
 3. **REST API:**
    ```bash
-   curl http://127.0.0.1:8000/v1/ultron/local-models
-   curl -X POST http://127.0.0.1:8000/v1/ultron/local-models \
+   curl http://127.0.0.1:8000/v1/howard/local-models
+   curl -X POST http://127.0.0.1:8000/v1/howard/local-models \
      -H 'Content-Type: application/json' \
      -d '{"model": "qwen2.5:7b"}'
    ```
@@ -146,20 +146,20 @@ The active selection persists in `~/.openjarvis/desktop.json` and falls back cle
 
 ## Voice Pipeline & Latency
 
-- **End-to-End Telemetry:** `GET /v1/ultron/voice-telemetry` records per-stage timings (`stt_ms`, `ttft_ms`, `tool_rtt_ms`, `tts_ms`, `client_total`).
+- **End-to-End Telemetry:** `GET /v1/howard/voice-telemetry` records per-stage timings (`stt_ms`, `ttft_ms`, `tool_rtt_ms`, `tts_ms`, `client_total`).
 - **Adaptive VAD (`frontend/src/lib/utterance.ts`):** Tracks a rolling background noise floor with onset/sustain hysteresis so quiet trailing syllables aren't clipped while steady ambient hum stays ignored.
 - **Direct Local Tool Formatting:** Single-call structured tools (reminders, notes, calendar, weather, system status) bypass unnecessary Round-2 LLM re-wrapping, cutting local tool-call turnaround from ~7.3 s down to ~2.1 s on Apple Silicon.
-- **Unified Settings Sync:** `sensitivity`, `pause_ms`, `barge_in`, `rate`, `voice`, `engine`, and `local_model` sync between the browser HUD, backend (`~/.openjarvis/desktop.json`), and desktop listener via `/v1/ultron/voice-settings`.
+- **Unified Settings Sync:** `sensitivity`, `pause_ms`, `barge_in`, `rate`, `voice`, `engine`, and `local_model` sync between the browser HUD, backend (`~/.openjarvis/desktop.json`), and desktop listener via `/v1/howard/voice-settings`.
 
 ---
 
 ## Native macOS Automation & Safety
 
-- **Core Implementation:** [macos_automation.rs](frontend/src-tauri/src/macos_automation.rs) (Rust/Tauri) and [macos_bridge.py](src/ultron/server/macos_bridge.py) (Python).
+- **Core Implementation:** [macos_automation.rs](frontend/src-tauri/src/macos_automation.rs) (Rust/Tauri) and [macos_bridge.py](src/howard/server/macos_bridge.py) (Python).
 - **Capabilities:** Window listing/focus/quit, volume & brightness, Dark Mode, Wi-Fi, Focus shortcuts, Apple Vision OCR, Mail/Calendar/Notes/Reminders, and sandboxed file/shell tools.
 - **Permissions (TCC):** Grant **Accessibility**, **Screen Recording**, and **Automation** (for Mail/Calendar/Notes/Reminders) in macOS System Settings. Query live permission state and deep links via `macos_permissions`.
 - **Safety Guardrails:**
-  - Read-write file & shell actions are strictly sandboxed to `Desktop`, `Documents`, `Downloads`, `~/.openjarvis/workspace` (plus `ULTRON_ALLOWED_DIRS`), blocking path traversal and secret files (`.ssh`, `.env`, `.aws`, `*.pem`, `*.key`, `credentials.json`).
+  - Read-write file & shell actions are strictly sandboxed to `Desktop`, `Documents`, `Downloads`, `~/.openjarvis/workspace` (plus `HOWARD_ALLOWED_DIRS`), blocking path traversal and secret files (`.ssh`, `.env`, `.aws`, `*.pem`, `*.key`, `credentials.json`).
   - Indexed project directories are **read-only** (`list`/`read` allowed; `write`/`mkdir`/`delete`/`macos_shell` rejected with `PermissionError`).
   - Destructive actions (`delete`, `sudo`/`rm -rf`, `force_quit`, `send_email`) require explicit confirmation and mirror into `/v1/approvals/pending`.
 
@@ -167,7 +167,7 @@ The active selection persists in `~/.openjarvis/desktop.json` and falls back cle
 
 ## Read-Only Project Awareness
 
-`LocalProjectsConnector` ([local_projects.py](src/ultron/connectors/local_projects.py)) extends the built-in Data Sources pipeline (`KnowledgeStore`, `IngestionPipeline`, `SemanticChunker`, `SyncEngine`, `SyncScheduler`, `HybridSearch`):
+`LocalProjectsConnector` ([local_projects.py](src/howard/connectors/local_projects.py)) extends the built-in Data Sources pipeline (`KnowledgeStore`, `IngestionPipeline`, `SemanticChunker`, `SyncEngine`, `SyncScheduler`, `HybridSearch`):
 
 - **Strictly Asynchronous:** Runs on a background daemon at startup, a 15 s zero-subprocess `.git/HEAD` & refs `stat()` watcher, and a 120 s periodic refresh — never inline during chat requests.
 - **Code-Aware Chunking & Worktree Deduplication:** Packs multi-function source files cleanly with `# Project: <id> | File: <path>` provenance headers, prunes build/cache directories (`build*`, `node_modules`, `.venv`, `target`), and indexes only unique branch deltas across secondary git worktrees.
@@ -180,12 +180,12 @@ The active selection persists in `~/.openjarvis/desktop.json` and falls back cle
 | Endpoint | Method | Purpose |
 |---|---|---|
 | `/health` | `GET` | FastAPI server liveness |
-| `/v1/ultron/health` | `GET` | Dependency status (`mode`, `local_model`, `local_models`, OmniRoute, Ollama, mic) |
-| `/v1/ultron/local-models` | `GET` / `POST` | List installed Ollama chat models or hot-swap active local model |
-| `/v1/ultron/reply/stream` | `POST` | Streaming assistant turn with optional `local_only` and orb status frames |
-| `/v1/ultron/voice-settings` | `GET` / `POST` | Sync HUD & desktop voice/VAD/TTS settings |
-| `/v1/ultron/voice-telemetry` | `GET` | Per-stage STT / TTFT / tool / TTS latency breakdown |
-| `/v1/ultron/projects/status` | `GET` | Background project index status, chunk counts, HEAD fingerprints, and read-only roots |
+| `/v1/howard/health` | `GET` | Dependency status (`mode`, `local_model`, `local_models`, OmniRoute, Ollama, mic) |
+| `/v1/howard/local-models` | `GET` / `POST` | List installed Ollama chat models or hot-swap active local model |
+| `/v1/howard/reply/stream` | `POST` | Streaming assistant turn with optional `local_only` and orb status frames |
+| `/v1/howard/voice-settings` | `GET` / `POST` | Sync HUD & desktop voice/VAD/TTS settings |
+| `/v1/howard/voice-telemetry` | `GET` | Per-stage STT / TTFT / tool / TTS latency breakdown |
+| `/v1/howard/projects/status` | `GET` | Background project index status, chunk counts, HEAD fingerprints, and read-only roots |
 | `/v1/speech/tts/health` | `GET` | Kokoro TTS preload readiness & warmup latency |
 | `/v1/connectors` | `GET` | Registered Data Sources connectors (including `local_projects`) |
 
@@ -213,9 +213,9 @@ Howard is **local-first**, not strictly offline by default when OmniRoute or bro
 
 | Feature / Path | Default Behavior | What Leaves Your Mac | How to Keep 100% On-Device |
 |---|---|---|---|
-| **Chat / Brain (`Hybrid` mode)** | Uses OmniRoute (`ultron-free`) when running, with local Ollama fallback | Chat prompts + secret-redacted tool results sent to the configured cloud provider | Switch HUD **Settings → Brain → Local only** (or pass `local_only: true`), or do not run OmniRoute — all inference stays on local Ollama (`127.0.0.1:11434`). |
+| **Chat / Brain (`Hybrid` mode)** | Uses OmniRoute (`howard-free`) when running, with local Ollama fallback | Chat prompts + secret-redacted tool results sent to the configured cloud provider | Switch HUD **Settings → Brain → Local only** (or pass `local_only: true`), or do not run OmniRoute — all inference stays on local Ollama (`127.0.0.1:11434`). |
 | **Speech Recognition (STT)** | Browser `SpeechRecognition` (`Instant`) | Microphone audio sent to the browser vendor (Google/Apple/Microsoft) | Switch HUD **Settings → Speech recognition → Private (local Whisper)** (`faster-whisper` runs 100% locally). |
-| **Text-to-Speech (TTS)** | **Kokoro** (preloaded local neural TTS) | **Nothing** (100% on-device) | Default is already local. Note: selecting the optional **Ultron (deep, metallic)** voice uses Microsoft Edge-TTS, which sends reply text to Microsoft. |
+| **Text-to-Speech (TTS)** | **Kokoro** (preloaded local neural TTS) | **Nothing** (100% on-device) | Default is already local. Note: selecting the optional **Howard (deep, metallic)** voice uses Microsoft Edge-TTS, which sends reply text to Microsoft. |
 | **Wake Word & Voice ID** | Local wake-word + WeSpeaker ResNet34 | **Nothing** (100% on-device) | Always local. |
 | **Vision Mode** | Off until toggled | When enabled, sends a single captured frame per question to the active vision model | Use a local Ollama vision model in **Local only** mode. |
 | **Web Search / Weather / GitHub Signals** | Only when invoked or configured | Search query (DuckDuckGo / optional you.com), geocode/weather query, or read-only GitHub REST API calls (if token configured) | Disable web/connector tools in the HUD Tools menu (`/`). |
@@ -223,28 +223,28 @@ Howard is **local-first**, not strictly offline by default when OmniRoute or bro
 
 Additional privacy & server hardening controls:
 - All local services bind to `127.0.0.1` only.
-- `/docs`, `/redoc`, and `/openapi.json` are disabled by default (set `ULTRON_ENABLE_API_DOCS=1` only during local API debugging), and defensive HTTP security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`) are applied on every response.
-- API keys, OTPs, and card numbers are redacted from tool outputs (`ultron_safety.redact()`) before reaching any model.
+- `/docs`, `/redoc`, and `/openapi.json` are disabled by default (set `HOWARD_ENABLE_API_DOCS=1` only during local API debugging), and defensive HTTP security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`) are applied on every response.
+- API keys, OTPs, and card numbers are redacted from tool outputs (`howard_safety.redact()`) before reaching any model.
 - Full security assessment and vulnerability policy: [SECURITY-ASSESSMENT.md](SECURITY-ASSESSMENT.md) and [SECURITY.md](SECURITY.md).
 
 ---
 
 ## Bug-Bounty Tooling & Authorized Use
 
-Howard includes optional security-research helpers (`src/ultron/server/bugbounty.py`) designed strictly for **authorized security testing and bug-bounty programs**:
+Howard includes optional security-research helpers (`src/howard/server/bugbounty.py`) designed strictly for **authorized security testing and bug-bounty programs**:
 
 - **Authorized targets only:** You must only run these tools against assets you own or targets explicitly covered by a written bug-bounty policy or engagement scope. Unauthorized scanning is prohibited.
 - **Built-in guardrails:**
   - **Scope leash:** Out-of-scope domains/hosts are refused before execution.
   - **Confirmation gates:** Active or deep scans require explicit user confirmation before running.
-  - **No `shell=True`:** All subprocess calls use typed argument lists and redacted action logging (`/v1/ultron/actions`).
+  - **No `shell=True`:** All subprocess calls use typed argument lists and redacted action logging (`/v1/howard/actions`).
 
 ---
 
 ## macOS Troubleshooting & Known Limitations
 
 ### macOS TCC Permissions
-- **Pilot Mode / clicking or typing fails:** Open **System Settings → Privacy & Security → Accessibility** and enable your terminal app (or `Ultron.app`). If macOS still denies control after a rebuild, toggle the entry off and back on.
+- **Pilot Mode / clicking or typing fails:** Open **System Settings → Privacy & Security → Accessibility** and enable your terminal app (or `Howard.app`). If macOS still denies control after a rebuild, toggle the entry off and back on.
 - **Vision Mode / OCR sees a blank screen:** Grant **Screen Recording** permission in **System Settings → Privacy & Security → Screen Recording**, then restart the terminal or app.
 - **Mail / Calendar / Notes / Reminders errors:** Grant **Automation** permissions in **System Settings → Privacy & Security → Automation** when prompted.
 - **Check permission status:** Run the `macos_permissions` tool or inspect the deep links it returns to jump directly to the relevant System Settings pane.
@@ -270,7 +270,7 @@ Maintained by **Niel Hitesh** ([@NielHitesh001](https://github.com/NielHitesh001
 
 ## Credits & License
 
-Howard (Open Ultron) is a derivative work built on **[OpenJarvis](https://github.com/open-jarvis/OpenJarvis)** (developed at Stanford's Hazy Research and Scaling Intelligence Lab) under the **[Apache License 2.0](LICENSE)**; original copyright notices and attributions are preserved in [NOTICE](NOTICE).
+Howard is a derivative work built on **[OpenJarvis](https://github.com/open-jarvis/OpenJarvis)** (developed at Stanford's Hazy Research and Scaling Intelligence Lab) under the **[Apache License 2.0](LICENSE)**; original copyright notices and attributions are preserved in [NOTICE](NOTICE).
 
 ```bibtex
 @misc{saadfalcon2026openjarvispersonalaipersonal,

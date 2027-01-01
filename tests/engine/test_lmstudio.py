@@ -6,10 +6,10 @@ import httpx
 import pytest
 import respx
 
-from ultron.core.registry import EngineRegistry
-from ultron.core.types import Message, Role
-from ultron.engine._base import EngineConnectionError
-from ultron.engine.openai_compat_engines import LMStudioEngine
+from howard.core.registry import EngineRegistry
+from howard.core.types import Message, Role
+from howard.engine._base import EngineConnectionError
+from howard.engine.openai_compat_engines import LMStudioEngine
 
 
 @pytest.fixture()

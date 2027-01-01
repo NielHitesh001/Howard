@@ -8,7 +8,7 @@ OLLAMA_PORT=11434
 BACKEND_PORT=8000
 OMNIROUTE_PORT=20128
 FRONTEND_PORT=5173
-HUD_URL="http://localhost:${FRONTEND_PORT}/ultron"
+HUD_URL="http://localhost:${FRONTEND_PORT}/howard"
 
 OPEN_BROWSER=1
 ACTION="start"
@@ -20,8 +20,8 @@ for arg in "$@"; do
     -h|--help)
       echo "Usage: Dev [status] [--no-open]"
       echo ""
-      echo "  (default)  Start Ollama (:11434), Ultron API (:8000), OmniRoute (:20128), and HUD (:5173)"
-      echo "  status     Show running status of all OpenUltron services"
+      echo "  (default)  Start Ollama (:11434), Howard API (:8000), OmniRoute (:20128), and HUD (:5173)"
+      echo "  status     Show running status of all Howard services"
       echo "  --no-open  Start services without opening $HUD_URL in the browser"
       exit 0
       ;;
@@ -59,9 +59,9 @@ show_status() {
     echo "Ollama    (:$OLLAMA_PORT) : STOPPED"
   fi
   if port_in_use "$BACKEND_PORT"; then
-    echo "Ultron    (:$BACKEND_PORT)  : RUNNING  http://127.0.0.1:$BACKEND_PORT"
+    echo "Howard    (:$BACKEND_PORT)  : RUNNING  http://127.0.0.1:$BACKEND_PORT"
   else
-    echo "Ultron    (:$BACKEND_PORT)  : STOPPED"
+    echo "Howard    (:$BACKEND_PORT)  : STOPPED"
   fi
   if port_in_use "$OMNIROUTE_PORT"; then
     echo "OmniRoute (:$OMNIROUTE_PORT) : RUNNING  http://127.0.0.1:$OMNIROUTE_PORT"
@@ -83,7 +83,7 @@ fi
 mkdir -p "$STATE_DIR"
 unset OPENAI_BASE_URL
 
-echo "Starting OpenUltron stack..."
+echo "Starting Howard stack..."
 
 # 1. Ollama
 if ! port_in_use "$OLLAMA_PORT"; then
@@ -93,15 +93,15 @@ if ! port_in_use "$OLLAMA_PORT"; then
   wait_for_url "http://127.0.0.1:${OLLAMA_PORT}/api/tags" "Ollama" 30
 fi
 
-# 2. Ultron Backend (also auto-starts OmniRoute, preloads Kokoro, starts project indexer)
+# 2. Howard Backend (also auto-starts OmniRoute, preloads Kokoro, starts project indexer)
 if ! port_in_use "$BACKEND_PORT"; then
   rm -f "$STATE_DIR/server.pid"
-  echo "-> Starting Ultron backend on :$BACKEND_PORT..."
+  echo "-> Starting Howard backend on :$BACKEND_PORT..."
   (
     cd "$PROJECT_DIR"
-    env -u OPENAI_BASE_URL uv run --no-sync ultron start --port "$BACKEND_PORT"
+    env -u OPENAI_BASE_URL uv run --no-sync howard start --port "$BACKEND_PORT"
   )
-  wait_for_url "http://127.0.0.1:${BACKEND_PORT}/health" "Ultron API" 40
+  wait_for_url "http://127.0.0.1:${BACKEND_PORT}/v1/howard/health" "Howard API" 40
 fi
 
 # 3. Vite Frontend HUD
@@ -114,7 +114,7 @@ if ! port_in_use "$FRONTEND_PORT"; then
     echo $! > "$STATE_DIR/vite.pid"
     disown 2>/dev/null || true
   )
-  wait_for_url "http://127.0.0.1:${FRONTEND_PORT}" "Vite HUD" 30
+  wait_for_url "http://127.0.0.1:${FRONTEND_PORT}/howard" "Vite HUD" 30
 fi
 
 echo ""

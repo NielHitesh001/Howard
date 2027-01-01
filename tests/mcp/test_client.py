@@ -9,13 +9,13 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from ultron.mcp.client import MCPClient
-from ultron.mcp.protocol import MCPError, MCPResponse
-from ultron.mcp.server import MCPServer
-from ultron.mcp.transport import InProcessTransport
-from ultron.tools._stubs import ToolSpec
-from ultron.tools.calculator import CalculatorTool
-from ultron.tools.think import ThinkTool
+from howard.mcp.client import MCPClient
+from howard.mcp.protocol import MCPError, MCPResponse
+from howard.mcp.server import MCPServer
+from howard.mcp.transport import InProcessTransport
+from howard.tools._stubs import ToolSpec
+from howard.tools.calculator import CalculatorTool
+from howard.tools.think import ThinkTool
 
 
 @pytest.fixture

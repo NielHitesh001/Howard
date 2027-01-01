@@ -2,7 +2,7 @@
 name = "openjarvis-desktop"
 version = "1.0.1"
 authors = ["Niel Hitesh"]
-description = "Howard (Open Ultron) — Native macOS AI assistant and desktop automation bridge"
+description = "Howard — Native macOS AI assistant and desktop automation bridge"
 edition = "2021"
 license = "Apache-2.0"
 

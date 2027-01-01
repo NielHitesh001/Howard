@@ -1,4 +1,4 @@
-"""Tests that intentional Quit Ultron flushes logs and exits cleanly with 0 (#173)."""
+"""Tests that intentional Quit Howard flushes logs and exits cleanly with 0 (#173)."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import types
 
 import pytest
 
-ultron_desktop = pytest.importorskip("ultron.ultron_desktop")
+howard_desktop = pytest.importorskip("howard.howard_desktop")
 
 
 def _run_app(
@@ -39,18 +39,18 @@ def _run_app(
             if set_done_in_widget:
                 self._app.done = True
 
-    monkeypatch.setattr(ultron_desktop, "IS_MAC", False)
+    monkeypatch.setattr(howard_desktop, "IS_MAC", False)
     monkeypatch.setitem(sys.modules, "pystray", types.SimpleNamespace(Icon=_FakeIcon))
-    monkeypatch.setattr(ultron_desktop.threading, "Thread", _FakeThread)
-    monkeypatch.setattr(ultron_desktop, "Widget", _FakeWidget)
+    monkeypatch.setattr(howard_desktop.threading, "Thread", _FakeThread)
+    monkeypatch.setattr(howard_desktop, "Widget", _FakeWidget)
     monkeypatch.setattr(
-        ultron_desktop.logging, "shutdown", lambda: events.append(("shutdown",))
+        howard_desktop.logging, "shutdown", lambda: events.append(("shutdown",))
     )
     monkeypatch.setattr(
-        ultron_desktop.os, "_exit", lambda code: events.append(("exit", code))
+        howard_desktop.os, "_exit", lambda code: events.append(("exit", code))
     )
 
-    app = object.__new__(ultron_desktop.UltronApp)
+    app = object.__new__(howard_desktop.HowardApp)
     app.done = False
     app._image = lambda _color: None
     app.menu = lambda: None

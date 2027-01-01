@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import pytest
 
-from ultron.core.events import EventBus, EventType
-from ultron.workflow.builder import WorkflowBuilder
-from ultron.workflow.engine import WorkflowEngine
-from ultron.workflow.graph import WorkflowGraph
-from ultron.workflow.types import NodeType, WorkflowEdge, WorkflowNode
+from howard.core.events import EventBus, EventType
+from howard.workflow.builder import WorkflowBuilder
+from howard.workflow.engine import WorkflowEngine
+from howard.workflow.graph import WorkflowGraph
+from howard.workflow.types import NodeType, WorkflowEdge, WorkflowNode
 
 
 class TestWorkflowGraph:

@@ -1,25 +1,25 @@
 # macOS Setup
 
-Open Ultron runs natively on **macOS** (Apple Silicon and Intel), including the API server, HUD, Pilot Mode (Accessibility + Quartz CGEvents), Apple Vision offline OCR, app usage tracking, PC/media/brightness/lock/clipboard tools, and the menu-bar voice assistant.
+Howard runs natively on **macOS** (Apple Silicon and Intel), including the API server, HUD, Pilot Mode (Accessibility + Quartz CGEvents), Apple Vision offline OCR, app usage tracking, PC/media/brightness/lock/clipboard tools, and the menu-bar voice assistant.
 
 ```bash
-git clone https://github.com/NielHitesh001/OpenUltron.git
-cd OpenUltron
-uv sync --locked --extra desktop --extra voice --extra ultron-desktop --extra browser
+git clone https://github.com/NielHitesh001/Howard.git
+cd Howard
+uv sync --locked --extra desktop --extra voice --extra howard-desktop --extra browser
 cd frontend && npx -y npm@11.19.0 ci && cd ..
 ```
 
 Or use the installer script:
 
 ```bash
-curl -fsSL https://NielHitesh001.github.io/OpenUltron/install.sh | bash
+curl -fsSL https://NielHitesh001.github.io/Howard/install.sh | bash
 ```
 
 ## Launching on macOS
 
-- **Web HUD + API server:** Double-click **`Start Ultron.command`** (or run `uv run --no-sync ultron gui`) and open `http://localhost:5173/ultron`.
-- **Menu-bar voice assistant:** Run `./Start\ Ultron.command --desktop` (or `.venv/bin/python -m ultron.ultron_desktop --open`).
-- **Setup wizard:** Run `./Start\ Ultron.command --setup`.
+- **Web HUD + API server:** Double-click **`Start Howard.command`** (or run `uv run --no-sync howard gui`) and open `http://localhost:5173/howard`.
+- **Menu-bar voice assistant:** Run `./Start\ Howard.command --desktop` (or `.venv/bin/python -m howard.howard_desktop --open`).
+- **Setup wizard:** Run `./Start\ Howard.command --setup`.
 
 ## Prerequisites
 
@@ -30,7 +30,7 @@ curl -fsSL https://NielHitesh001.github.io/OpenUltron/install.sh | bash
 
 ## Apple Silicon notes
 
-- `ultron init` recommends `qwen3.5:4b` on 16 GB Apple Silicon Macs and auto-detects installed Ollama chat models at server startup.
+- `howard init` recommends `qwen3.5:4b` on 16 GB Apple Silicon Macs and auto-detects installed Ollama chat models at server startup.
 - Unified memory is reported as VRAM — on Apple Silicon, system RAM is what GPU-accelerated models can use.
 
 ## See also

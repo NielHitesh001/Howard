@@ -9,25 +9,25 @@ import { VitePWA } from 'vite-plugin-pwa';
 // VITE_SUPABASE_ANON_KEY is intentionally NOT required here: a missing key
 // disables the savings leaderboard at runtime (see src/lib/supabase.ts) rather
 // than failing the build, so the package/app stays publishable without it.
-// ultron gui sets the proxy target without exposing an absolute API URL to the
+// howard gui sets the proxy target without exposing an absolute API URL to the
 // browser, so requests stay on Vite's origin even on a custom frontend port.
 //
 // Without that env (a bare `npm run dev`, or a launcher that only spawns Vite)
-// Ultron publishes the port it actually bound in ports.json next to its state,
+// Howard publishes the port it actually bound in ports.json next to its state,
 // because 8000 and 5173 are only the first choice: a machine with something else
-// on either port moves Ultron, and a proxy pinned to 8000 then answers every
+// on either port moves Howard, and a proxy pinned to 8000 then answers every
 // request with a connection refused that looks exactly like a broken server.
-const ultronHome = (): string =>
+const howardHome = (): string =>
   process.env.OPENJARVIS_HOME
   || (process.env.XDG_DATA_HOME ? path.join(process.env.XDG_DATA_HOME, 'openjarvis') : path.join(os.homedir(), '.openjarvis'));
 
 const publishedPort = (name: 'api' | 'hud'): number | null => {
   try {
-    const ports = JSON.parse(fs.readFileSync(path.join(ultronHome(), 'ports.json'), 'utf8'));
+    const ports = JSON.parse(fs.readFileSync(path.join(howardHome(), 'ports.json'), 'utf8'));
     const port = ports?.[name];
     return typeof port === 'number' && port > 0 && port < 65536 ? port : null;
   } catch {
-    // No Ultron state yet (first run, or a plain frontend-only checkout): default.
+    // No Howard state yet (first run, or a plain frontend-only checkout): default.
     return null;
   }
 };
@@ -44,8 +44,8 @@ const omniKey = (process.env.OMNIROUTE_API_KEY || '').trim();
 
 export default defineConfig({
   define: {
-    'import.meta.env.VITE_ULTRON_CLOUD_MODEL': JSON.stringify(
-      process.env.ULTRON_CLOUD_MODEL || process.env.OMNIROUTE_MODEL || 'ultron-free',
+    'import.meta.env.VITE_HOWARD_CLOUD_MODEL': JSON.stringify(
+      process.env.HOWARD_CLOUD_MODEL || process.env.OMNIROUTE_MODEL || 'howard-free',
     ),
   },
   resolve: {
@@ -59,14 +59,14 @@ export default defineConfig({
     VitePWA({
       registerType: 'autoUpdate',
       manifest: {
-        id: '/ultron',
-        name: 'Ultron',
-        short_name: 'Ultron',
+        id: '/howard',
+        name: 'Howard',
+        short_name: 'Howard',
         description: 'On-device AI assistant',
-        theme_color: '#070b11',
-        background_color: '#070b11',
+        theme_color: '#05080c',
+        background_color: '#05080c',
         display: 'standalone',
-        start_url: '/ultron',
+        start_url: '/howard',
         scope: '/',
         icons: [
           { src: 'pwa-192x192.png', sizes: '192x192', type: 'image/png' },
@@ -80,7 +80,7 @@ export default defineConfig({
     }),
   ],
   build: {
-    outDir: '../src/ultron/server/static',
+    outDir: '../src/howard/server/static',
     emptyOutDir: true,
     // Preserve the Vite 6 browser baseline for existing desktop webviews.
     target: ['es2020', 'edge88', 'firefox78', 'chrome87', 'safari14'],
@@ -100,7 +100,7 @@ export default defineConfig({
     },
   },
   server: {
-    // The same port `ultron gui` published, so the URL the app opens is the one Vite
+    // The same port `howard gui` published, so the URL the app opens is the one Vite
     // serves. A hard 5173 here would silently serve a second, stale HUD when the
     // published one is elsewhere.
     port: hudPort ?? 5173,

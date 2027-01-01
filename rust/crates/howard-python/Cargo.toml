@@ -1,0 +1,32 @@
+[package]
+name = "openjarvis-python"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "openjarvis_rust"
+crate-type = ["cdylib"]
+
+[dependencies]
+openjarvis-core = { path = "../howard-core" }
+openjarvis-engine = { path = "../howard-engine" }
+openjarvis-security = { path = "../howard-security" }
+openjarvis-tools = { path = "../howard-tools" }
+openjarvis-agents = { path = "../howard-agents" }
+openjarvis-traces = { path = "../howard-traces" }
+openjarvis-telemetry = { path = "../howard-telemetry" }
+openjarvis-learning = { path = "../howard-learning" }
+openjarvis-mcp = { path = "../howard-mcp" }
+openjarvis-sessions = { path = "../howard-sessions" }
+openjarvis-workflow = { path = "../howard-workflow" }
+openjarvis-skills = { path = "../howard-skills" }
+openjarvis-recipes = { path = "../howard-recipes" }
+openjarvis-templates = { path = "../howard-templates" }
+openjarvis-a2a = { path = "../howard-a2a" }
+openjarvis-scheduler = { path = "../howard-scheduler" }
+pyo3 = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+once_cell = { workspace = true }
+parking_lot = { workspace = true }

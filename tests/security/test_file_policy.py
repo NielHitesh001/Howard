@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from ultron.security.file_policy import filter_sensitive_paths, is_sensitive_file
+from howard.security.file_policy import filter_sensitive_paths, is_sensitive_file
 
 
 @pytest.fixture(params=["default", "python"])
@@ -17,7 +17,7 @@ def policy_backend(request, monkeypatch):
         def unavailable():
             raise ImportError("exercise the Python fallback")
 
-        monkeypatch.setattr("ultron._rust_bridge.get_rust_module", unavailable)
+        monkeypatch.setattr("howard._rust_bridge.get_rust_module", unavailable)
 
 
 class TestIsSensitiveFile:
@@ -284,7 +284,7 @@ class TestCaseInsensitiveAndExtraNames:
         def unavailable():
             raise ImportError("exercise the Python fallback")
 
-        monkeypatch.setattr("ultron._rust_bridge.get_rust_module", unavailable)
+        monkeypatch.setattr("howard._rust_bridge.get_rust_module", unavailable)
         self._check()
 
 
@@ -304,7 +304,7 @@ import pytest as _pytest  # noqa: E402
 @_pytest.mark.parametrize(
     "path",
     [
-        "C:/Users/me/.openjarvis/ultron_history.jsonl",
+        "C:/Users/me/.openjarvis/howard_history.jsonl",
         "C:/Users/me/.openjarvis/config.toml",
         "/home/me/.ssh/config",
         "/home/me/.aws/config",
@@ -312,14 +312,14 @@ import pytest as _pytest  # noqa: E402
         "C:/Users/me/AppData/Local/Google/Chrome/User Data/Default/Cookies",
     ],
 )
-def test_ultron_history_keys_and_browser_logins_are_private(path):
-    from ultron.security.file_policy import is_sensitive_file
+def test_howard_history_keys_and_browser_logins_are_private(path):
+    from howard.security.file_policy import is_sensitive_file
 
     assert is_sensitive_file(path)
 
 
 def test_ordinary_files_stay_readable():
-    from ultron.security.file_policy import is_sensitive_file
+    from howard.security.file_policy import is_sensitive_file
 
     assert not is_sensitive_file("C:/Users/me/Documents/notes.txt")
     assert not is_sensitive_file("C:/Users/me/projects/cookies-recipe.md")

@@ -1,4 +1,4 @@
-"""Unit & integration tests for the brain helper modules and ultron_brain upgrades."""
+"""Unit & integration tests for the brain helper modules and howard_brain upgrades."""
 
 from __future__ import annotations
 
@@ -11,12 +11,12 @@ from pathlib import Path
 
 import pytest
 
-from ultron.server import brain_browser as B
-from ultron.server import brain_direct as D
-from ultron.server import brain_policy as P
-from ultron.server.brain_localtools import select_local_tools
-from ultron.server.brain_metrics import Metrics, classify_prefetch, route_kind
-from ultron.server.brain_state import DraftStore
+from howard.server import brain_browser as B
+from howard.server import brain_direct as D
+from howard.server import brain_policy as P
+from howard.server.brain_localtools import select_local_tools
+from howard.server.brain_metrics import Metrics, classify_prefetch, route_kind
+from howard.server.brain_state import DraftStore
 
 
 class _Clock:
@@ -85,7 +85,7 @@ def test_policy_classify_matches_real_macos_bridge(name, args, want):
 
 def test_policy_strict_mode_and_staging(monkeypatch):
     assert P.classify("desktop_type", {}) == P.ACT
-    monkeypatch.setenv("ULTRON_STRICT_CONFIRM", "1")
+    monkeypatch.setenv("HOWARD_STRICT_CONFIRM", "1")
     assert P.classify("desktop_type", {}) == P.CONFIRM
 
     d = P.stage(
@@ -123,14 +123,14 @@ def test_metrics_counts_percentiles_and_privacy():
 
 
 def test_browser_resolution_order_macos(monkeypatch):
-    monkeypatch.delenv("ULTRON_BROWSER", raising=False)
+    monkeypatch.delenv("HOWARD_BROWSER", raising=False)
     B._last["name"] = ""
     monkeypatch.setattr(sys, "platform", "darwin")
     assert B.resolve_browser("scroll down", frontmost=lambda: "Terminal") == "Safari"
     assert B.resolve_browser("scroll down", frontmost=lambda: "Google Chrome") == "Chrome"
     assert B.resolve_browser("scroll down", frontmost=lambda: "Howard") == "Chrome"
     assert B.resolve_browser("next tab in firefox", frontmost=lambda: "Google Chrome") == "Firefox"
-    monkeypatch.setenv("ULTRON_BROWSER", "Arc")
+    monkeypatch.setenv("HOWARD_BROWSER", "Arc")
     assert B.resolve_browser("scroll", frontmost=lambda: "Google Chrome") == "Arc"
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(OSError("no osascript")))
     assert B.frontmost_app() == ""

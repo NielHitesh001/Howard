@@ -1,6 +1,6 @@
 # Security Policy
 
-Howard (Open Ultron) can hear you, see your screen, and automate actions on your Mac, so security reports are very welcome.
+Howard can hear you, see your screen, and automate actions on your Mac, so security reports are very welcome.
 
 ## Reporting a Vulnerability
 
@@ -10,7 +10,7 @@ Report it privately via the [Security tab](https://github.com/NielHitesh001/Howa
 
 Please include:
 
-- what an attacker can do and what preconditions they need (same machine, same network, a visited web page, or untrusted text Ultron reads);
+- what an attacker can do and what preconditions they need (same machine, same network, a visited web page, or untrusted text Howard reads);
 - steps to reproduce or a minimal proof of concept;
 - the commit hash and your macOS version (e.g., macOS 15.x Apple Silicon / Intel);
 - a suggested fix, if you have one.

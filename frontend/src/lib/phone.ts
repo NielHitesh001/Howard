@@ -7,11 +7,11 @@ export const isSynced = (): boolean => true;
 export const hub = (): string => '';
 export const hudListening = (mic: boolean): 0 | 1 => (mic ? 1 : 0);
 
-export type HistoryEntry = { id: string; ts: number; role: 'user' | 'ultron'; text: string; from?: string };
+export type HistoryEntry = { id: string; ts: number; role: 'user' | 'howard'; text: string; from?: string };
 
 async function postHistory(entries: HistoryEntry[], headers: Record<string, string>): Promise<boolean> {
   try {
-    const r = await fetch('/v1/ultron/history', {
+    const r = await fetch('/v1/howard/history', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...headers },
       body: JSON.stringify({ entries }),
@@ -29,14 +29,14 @@ export async function logTurn(user: string, reply: string): Promise<void> {
   const id = () => `${from}-${crypto.randomUUID()}`;
   const entries: HistoryEntry[] = [
     { id: id(), ts, role: 'user', text: user, from },
-    { id: id(), ts: ts + 0.001, role: 'ultron', text: reply, from },
+    { id: id(), ts: ts + 0.001, role: 'howard', text: reply, from },
   ];
   await postHistory(entries, authHeaders());
 }
 
 export async function fetchHistory(limit = 30): Promise<HistoryEntry[]> {
   try {
-    const r = await fetch(`/v1/ultron/history?limit=${limit}`, { headers: authHeaders() });
+    const r = await fetch(`/v1/howard/history?limit=${limit}`, { headers: authHeaders() });
     return r.ok ? (((await r.json()).entries as HistoryEntry[] | undefined) ?? []) : [];
   } catch {
     return [];

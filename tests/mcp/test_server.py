@@ -4,17 +4,17 @@ from __future__ import annotations
 
 import pytest
 
-from ultron.core.events import EventBus, EventType
-from ultron.core.types import ToolResult
-from ultron.mcp.protocol import (
+from howard.core.events import EventBus, EventType
+from howard.core.types import ToolResult
+from howard.mcp.protocol import (
     INVALID_PARAMS,
     METHOD_NOT_FOUND,
     MCPRequest,
 )
-from ultron.mcp.server import MCPServer
-from ultron.tools._stubs import BaseTool, ToolSpec
-from ultron.tools.calculator import CalculatorTool
-from ultron.tools.think import ThinkTool
+from howard.mcp.server import MCPServer
+from howard.tools._stubs import BaseTool, ToolSpec
+from howard.tools.calculator import CalculatorTool
+from howard.tools.think import ThinkTool
 
 
 class _ProbeTool(BaseTool):

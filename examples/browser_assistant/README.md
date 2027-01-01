@@ -1,11 +1,11 @@
 # Browser Assistant
 
-A web browsing agent that uses Ultron's orchestrator loop with browser,
+A web browsing agent that uses Howard's orchestrator loop with browser,
 web_search, and think tools to find and synthesize information from the web.
 
 ## Requirements
 
-- Ultron installed (`git clone https://github.com/NielHitesh001/OpenUltron.git && cd OpenUltron && uv sync` or `uv sync --extra dev`)
+- Howard installed (`git clone https://github.com/NielHitesh001/Howard.git && cd Howard && uv sync` or `uv sync --extra dev`)
 - An inference engine running (Ollama, cloud API, vLLM, etc.)
 
 ## Usage
@@ -19,7 +19,7 @@ python examples/browser_assistant/browser_assistant.py --query "Compare AWS vs G
 
 ## How It Works
 
-The script creates a `Ultron` instance configured with the `orchestrator` agent
+The script creates a `Howard` instance configured with the `orchestrator` agent
 and three tools:
 
 - **browser** -- navigates to web pages and extracts content
