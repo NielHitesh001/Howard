@@ -6,7 +6,7 @@ import { authHeaders, fetchHowardDiagnostics, synthesizeSpeechStream, transcribe
 import { fetchHistory, hub, hudListening, logTurn } from '../lib/phone';
 import { drawSphere, fire, makeMesh } from '../lib/neuralSphere';
 import { createStarkCore, renderStarkCore } from '../lib/starkCore';
-import { awake, playOut } from '../lib/awake';
+import { awake, playAckEarcon, playOut } from '../lib/awake';
 import { isHindi, replyIn, replyLanguage } from '../lib/language';
 import { isBargeIn, isPastEcho, isUnsafeBargeAffirmative, shouldBargeIn, STOP_WORDS } from '../lib/echo';
 import { afterReply, backoff, BANNER, isDown, type Refusal } from '../lib/refusal';
@@ -101,6 +101,7 @@ export type Settings = {
   pauseMs: number; // ceiling silence for incomplete / trailing clauses
   pauseMsShort: number; // fast silence cutoff for complete utterances
   bargeIn: boolean; // talking while Howard speaks interrupts it
+  ackTone: boolean; // <110ms optical chime on utterance finalization
   look: Look;
   orb: 'stark' | 'neural' | 'classic'; // stark = holographic construct (default), neural = WebGL dust, classic = filament web
 };
@@ -124,6 +125,7 @@ const DEFAULTS: Settings = {
   pauseMs: 1600,
   pauseMsShort: DEFAULT_PAUSE_MS_SHORT,
   bargeIn: true,
+  ackTone: true,
   look: 'orb',
   orb: 'stark',
 };
@@ -304,6 +306,7 @@ function syncVoiceSettings(s: Settings): void {
       pause_ms: s.pauseMs,
       pause_ms_short: Math.min(s.pauseMs, s.pauseMsShort),
       barge_in: s.bargeIn,
+      ack_tone: s.ackTone,
       rate: s.rate,
       voice: s.kokoroVoice,
       engine: s.engine,
@@ -643,8 +646,8 @@ export function HowardPage() {
   const levelRef = useRef(0);
   // What the orb reacts to beyond the phase: effort and tools from the brain's
   // status frames, and one-off beats (performance.now() times).
-  const orbRef = useRef({ effort: 'easy' as Effort, tools: 0, wakeAt: -Infinity, doneAt: -Infinity, errorAt: -Infinity });
-  const orbBeat = useCallback((beat: 'wakeAt' | 'doneAt' | 'errorAt') => {
+  const orbRef = useRef({ effort: 'easy' as Effort, tools: 0, wakeAt: -Infinity, doneAt: -Infinity, errorAt: -Infinity, ackAt: -Infinity });
+  const orbBeat = useCallback((beat: 'wakeAt' | 'doneAt' | 'errorAt' | 'ackAt') => {
     orbRef.current[beat] = performance.now();
   }, []);
 
@@ -700,6 +703,7 @@ export function HowardPage() {
         'pauseMs' in patch ||
         'pauseMsShort' in patch ||
         'bargeIn' in patch ||
+        'ackTone' in patch ||
         'rate' in patch ||
         'kokoroVoice' in patch ||
         'engine' in patch
@@ -1021,15 +1025,30 @@ export function HowardPage() {
         setLog((l) => [...l, { role: 'system', text: `Ignored “${said}” (below mic sensitivity).` }]);
         return;
       }
+      // Instant perceptual feedback (<10ms) the moment STT finalizes an utterance,
+      // before Voice ID or /v1/howard/reply/stream resolves (Task 6).
+      const wasActive = phaseRef.current === 'thinking' || phaseRef.current === 'speaking';
+      if (!wasActive) {
+        go('thinking');
+        orbBeat('ackAt');
+        orbBeat('wakeAt');
+        if (settingsRef.current.ackTone) playAckEarcon(ctxRef.current);
+      }
       // Only the owner's voice gets answered (a no-op until a voice is learned).
       // No mic audio for this sentence still asks the server (#81).
       const check =
         ring && from >= 0
           ? isOwnerVoice(ring, from, clipEnd)
           : checkNoAudio();
-      void check.then((v) =>
-        v.owner ? heardRef.current(said) : setLog((l) => [...l, { role: 'system', text: ignoredNote(said, v) }]),
-      );
+      void check.then((v) => {
+        if (v.owner) {
+          if (!wasActive) phaseRef.current = 'listening'; // let handleHeard know it wasn't mid-reply
+          heardRef.current(said);
+        } else {
+          setLog((l) => [...l, { role: 'system', text: ignoredNote(said, v) }]);
+          if (!wasActive) resumeRef.current();
+        }
+      });
     };
     r.onspeechstart = () => {
       if (phaseRef.current !== 'speaking' || !settingsRef.current.bargeIn) return;
@@ -1717,6 +1736,9 @@ export function HowardPage() {
 
   const finishUtterance = useCallback(async () => {
     go('thinking');
+    orbBeat('ackAt');
+    orbBeat('wakeAt');
+    if (settingsRef.current.ackTone) playAckEarcon(ctxRef.current);
     const draft = draftRef.current ?? transcribe();
     stopEars();
     if (!draft) return resume();
@@ -2057,6 +2079,8 @@ export function HowardPage() {
           level: lvl,
           accent: col,
           gold: '#d4a24c',
+          effort: orbRef.current.effort,
+          ackAgeMs: t - orbRef.current.ackAt,
         });
         lastT = t;
         return;
@@ -2826,6 +2850,13 @@ export function HowardPage() {
                 <input type="checkbox" checked={settings.bargeIn} onChange={(e) => update({ bargeIn: e.target.checked })} />
               </Tip>
               <span>Interrupt Howard by talking over it (best with headphones)</span>
+            </label>
+
+            <label className="jv-check">
+              <Tip text="Play a subtle 95 ms optical chime the instant Howard finishes hearing your sentence.">
+                <input type="checkbox" checked={settings.ackTone} onChange={(e) => update({ ackTone: e.target.checked })} />
+              </Tip>
+              <span>Instant thinking chime when speech ends</span>
             </label>
 
             <label>

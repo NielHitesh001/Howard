@@ -29,6 +29,10 @@ export interface StarkCoreFrame {
   accent: string;
   /** Secondary warm bronze-gold accent hex (e.g. '#d4a24c') */
   gold?: string;
+  /** Brain effort stream level ('easy' | 'normal' | 'hard') */
+  effort?: 'easy' | 'normal' | 'hard';
+  /** Milliseconds elapsed since STT finalized an utterance (drives instant <100ms lock-on pulse) */
+  ackAgeMs?: number;
 }
 
 type Vec3 = readonly [number, number, number];
@@ -259,10 +263,22 @@ export function renderStarkCore(
   g.fill();
 
   // 2. Concentric 3D Gimbal Wireframe Rings
-  const speedMult = 1 + 1.35 * wListen + 2.1 * wThink + 0.75 * wSpeak;
+  const effortBoost = frame.effort === 'hard' ? 0.85 : frame.effort === 'normal' ? 0.4 : 0;
+  const speedMult = 1 + 1.35 * wListen + (2.1 + effortBoost) * wThink + 0.75 * wSpeak;
   const gimbalA = t * 0.24 * speedMult;
   const gimbalB = -t * 0.19 * speedMult;
   const gimbalC = t * 0.31 * speedMult;
+
+  // Instant utterance-finalized lock-on ring (0..260ms inward convergence pulse, Task 6)
+  if (typeof frame.ackAgeMs === 'number' && frame.ackAgeMs >= 0 && frame.ackAgeMs <= 260) {
+    const pAck = frame.ackAgeMs / 260;
+    const ackR = R * (1.06 - 0.56 * pAck);
+    g.lineWidth = 1.4;
+    g.strokeStyle = rgba(gold, (1 - pAck) * 0.72);
+    g.beginPath();
+    g.arc(cx, cy, ackR, 0, TAU);
+    g.stroke();
+  }
 
   // Outer segmented arc-reactor ring with degree ticks
   g.lineWidth = 1.1;

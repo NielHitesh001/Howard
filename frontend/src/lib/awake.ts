@@ -51,3 +51,45 @@ export function playOut(ctx: AudioContext, src: AudioBufferSourceNode): Promise<
     src.start();
   });
 }
+
+/**
+ * Pure client-side, non-blocking <110 ms WebAudio acknowledgment earcon
+ * fired the instant STT finalizes an utterance (Task 6).
+ * Never awaits or blocks `/v1/howard/reply/stream`. Returns total duration in ms (95)
+ * when scheduled, or 0 if no running/resumable AudioContext is available.
+ */
+export function playAckEarcon(ctx: AudioContext | null): number {
+  if (!ctx) return 0;
+  try {
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => undefined);
+    }
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(528, now);
+    osc.frequency.setValueAtTime(704, now + 0.042);
+
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(0.032, now + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.018, now + 0.045);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.095);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.098);
+    osc.onended = () => {
+      try {
+        osc.disconnect();
+        gain.disconnect();
+      } catch {
+        /* ignore */
+      }
+    };
+    return 95;
+  } catch {
+    return 0;
+  }
+}

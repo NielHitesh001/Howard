@@ -4033,6 +4033,7 @@ def _read_voice_settings() -> dict[str, Any]:
         "pause_ms_short": max(250, min(clamped_pause_ms, pause_ms_short)),
         "pause_s": round(float(d.get("pause_s", round(pause_ms / 1000.0, 2))), 2),
         "barge_in": bool(d.get("barge_in", True)),
+        "ack_tone": bool(d.get("ack_tone", True)),
         "rate": float(d.get("rate", 1.05)),
         "voice": str(d.get("voice", "")),
         "engine": str(d.get("engine", "kokoro")),
@@ -4064,6 +4065,7 @@ class _VoiceSettingsPatch(BaseModel):
     pause_ms: int | None = Field(default=None, ge=500, le=5000)
     pause_ms_short: int | None = Field(default=None, ge=250, le=2500)
     barge_in: bool | None = None
+    ack_tone: bool | None = None
     rate: float | None = Field(default=None, ge=0.5, le=2.0)
     voice: str | None = Field(default=None, max_length=80)
     engine: str | None = Field(default=None, max_length=32)
