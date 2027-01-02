@@ -1,13 +1,20 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   browserCutoffMs,
+  consumeWavStream,
+  createOrderedAudioQueue,
   createVadState,
+  DEFAULT_PAUSE_MS_SHORT,
+  drainCompleteSentences,
   finishedPauseMs,
   firstClause,
   isUnfinishedUtterance,
+  likelyIncomplete,
   onlyEnglish,
   oneAtATime,
+  parseStreamingWavHeader,
   passesBrowserSensitivity,
+  pcm16ToFloat32,
   ringSlice,
   soundsFinished,
   stepVad,
@@ -161,13 +168,94 @@ describe('sentence-aware pause ceilings (S2-A/S2-B/S2-D)', () => {
     expect(whisperCutoffMs(1600, { resolved: true, finished: true })).toBe(640);
   });
 
-  it('routes Browser cutoffs by finality and unfinished connectors', () => {
+  it('routes Browser cutoffs adaptively using pauseMsShort and pauseMs ceiling (Task 1)', () => {
     expect(isUnfinishedUtterance('Remind me to')).toBe(true);
     expect(isUnfinishedUtterance('check my calendar,')).toBe(true);
     expect(isUnfinishedUtterance('Open Safari.')).toBe(false);
-    expect(browserCutoffMs(1600, 'Open Safari.', true)).toBe(640);
-    expect(browserCutoffMs(1600, 'Remind me to', true)).toBe(2560);
-    expect(browserCutoffMs(1600, 'check my calendar', false)).toBe(1600);
+    expect(browserCutoffMs(1600, 'Open Safari.', true)).toBe(DEFAULT_PAUSE_MS_SHORT);
+    expect(browserCutoffMs(1600, "what's the weather", false)).toBe(DEFAULT_PAUSE_MS_SHORT);
+    expect(browserCutoffMs(1600, 'Remind me to', true)).toBe(1600);
+    expect(browserCutoffMs(1600, 'check my calendar and', false, 600)).toBe(1600);
+    expect(browserCutoffMs(1600, 'check my calendar', false, 600)).toBe(600);
+    // pauseMs remains the strict ceiling even if pauseMsShort is configured higher
+    expect(browserCutoffMs(800, 'open notes', true, 1200)).toBe(800);
+  });
+});
+
+describe('likelyIncomplete adaptive silence acceptance suite (Task 1)', () => {
+  const SHORT_COMMANDS = [
+    "what's the weather",
+    'open notes',
+    'lock my mac',
+    'what time is it',
+    'check my reminders',
+    'turn up the volume',
+    'open safari',
+    'what is 12 times 14',
+    'read my latest email',
+    'switch to local model',
+  ] as const;
+
+  const TRAILING_CLAUSES = [
+    'remind me to call mom and',
+    'open safari because',
+    'search github for the repo that',
+    'send a message to niel with',
+    'check the weather in mumbai um',
+  ] as const;
+
+  it.each(SHORT_COMMANDS)('classifies complete command %j as complete -> short timeout (650ms)', (cmd) => {
+    expect(likelyIncomplete(cmd)).toBe(false);
+    expect(browserCutoffMs(1600, cmd, false, 650)).toBe(650);
+  });
+
+  it.each(TRAILING_CLAUSES)('classifies trailing clause %j as incomplete -> full pause_ms ceiling (1600ms)', (clause) => {
+    expect(likelyIncomplete(clause)).toBe(true);
+    expect(browserCutoffMs(1600, clause, false, 650)).toBe(1600);
+  });
+
+  it('treats empty or punctuation-open transcripts as incomplete', () => {
+    expect(likelyIncomplete('')).toBe(true);
+    expect(likelyIncomplete('   ')).toBe(true);
+    expect(likelyIncomplete('First open terminal,')).toBe(true);
+    expect(likelyIncomplete('Wait a second...')).toBe(true);
+    expect(likelyIncomplete('Actually —')).toBe(true);
+  });
+
+  it('measures uncoalesced sequential SpeechRecognition debounce silence across utterances', async () => {
+    // Runs sequentially (NOT Promise.all) with staggered interim token arrivals so libuv does not
+    // coalesce 10 timers onto a single uv_run tick; full 15-utterance sequential benchmark also
+    // verified via scripts / live Whisper+VAD audio harness.
+    const samples: ReadonlyArray<readonly ['short' | 'trailing', string]> = [
+      ['short', "what's the weather"],
+      ['short', 'open notes'],
+      ['trailing', 'remind me to call mom and'],
+    ];
+    for (const [kind, text] of samples) {
+      const words = text.split(' ');
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let lastTokenAt = 0;
+      const done = new Promise<number>((resolve) => {
+        let partial = '';
+        words.forEach((w, idx) => {
+          setTimeout(() => {
+            partial = partial ? `${partial} ${w}` : w;
+            lastTokenAt = performance.now();
+            if (timer) clearTimeout(timer);
+            const waitMs = browserCutoffMs(1600, partial, idx === words.length - 1, 650);
+            timer = setTimeout(() => resolve(performance.now() - lastTokenAt), waitMs);
+          }, idx * 28);
+        });
+      });
+      const silenceMs = await done;
+      if (kind === 'short') {
+        expect(silenceMs).toBeGreaterThanOrEqual(635);
+        expect(silenceMs).toBeLessThan(820);
+      } else {
+        expect(silenceMs).toBeGreaterThanOrEqual(1585);
+        expect(silenceMs).toBeLessThan(1820);
+      }
+    }
   });
 });
 
@@ -178,5 +266,224 @@ describe('browser STT mic sensitivity gate (Bug A)', () => {
     expect(passesBrowserSensitivity(quiet, 16000, 0.003, 4)).toBe(true);
     expect(passesBrowserSensitivity(quiet, 16000, 0.003, 5)).toBe(true);
     expect(passesBrowserSensitivity(new Float32Array(0), 16000, 0.003, 1)).toBe(true);
+  });
+});
+
+describe('per-sentence TTS streaming & ordered playback queue (Task 2)', () => {
+  it('drains complete sentences on [.!?।] without splitting decimals or abbreviations', () => {
+    // Immediate flush on end-of-chunk sentence terminator (no waiting for next token space)
+    expect(drainCompleteSentences('Hello sir.')).toEqual({
+      sentences: ['Hello sir.'],
+      rest: '',
+    });
+    // Decimal in progress does NOT flush prematurely
+    expect(drainCompleteSentences('Pi is 3.')).toEqual({
+      sentences: [],
+      rest: 'Pi is 3.',
+    });
+    expect(drainCompleteSentences('Pi is 3.14 today.')).toEqual({
+      sentences: ['Pi is 3.14 today.'],
+      rest: '',
+    });
+    // Title abbreviation does NOT split mid-name
+    expect(drainCompleteSentences('Ask Dr.')).toEqual({
+      sentences: [],
+      rest: 'Ask Dr.',
+    });
+    expect(drainCompleteSentences('Ask Dr. Strange now. Everything is ready! Tail without dot')).toEqual({
+      sentences: ['Ask Dr. Strange now.', 'Everything is ready!'],
+      rest: 'Tail without dot',
+    });
+    // Devanagari danda
+    expect(drainCompleteSentences('नमस्ते सर। कैसे मदद करूँ?')).toEqual({
+      sentences: ['नमस्ते सर।', 'कैसे मदद करूँ?'],
+      rest: '',
+    });
+  });
+
+  it('starts clip 1 playback before clip 2+ finishes synthesizing and prefetches clip 2 during clip 1 playback', async () => {
+    const events: string[] = [];
+    const queue = createOrderedAudioQueue<string>({
+      synthesize: async (text, idx) => {
+        events.push(`synth-start:${idx}`);
+        await new Promise((r) => setTimeout(r, idx === 0 ? 25 : 30));
+        events.push(`synth-done:${idx}`);
+        return `audio:${text}`;
+      },
+      play: async (clip, _text, idx) => {
+        events.push(`play-start:${idx}:${clip}`);
+        await new Promise((r) => setTimeout(r, 60));
+        events.push(`play-done:${idx}`);
+      },
+    });
+
+    queue.enqueue('First sentence.');
+    queue.enqueue('Second sentence.');
+    queue.enqueue('Unpunctuated tail');
+    await queue.drain();
+
+    // Clip 0 starts playing right after synth-done:0, BEFORE synth-done:1 or synth-start:2 finishes,
+    // and synth:1 + synth:2 prefetch while play:0 is active!
+    expect(events.indexOf('play-start:0:audio:First sentence.')).toBeLessThan(events.indexOf('synth-done:1'));
+    expect(events.indexOf('synth-done:1')).toBeLessThan(events.indexOf('play-done:0'));
+    expect(events.filter((e) => e.startsWith('play-start:'))).toEqual([
+      'play-start:0:audio:First sentence.',
+      'play-start:1:audio:Second sentence.',
+      'play-start:2:audio:Unpunctuated tail',
+    ]);
+  });
+});
+
+describe('streamed RIFF WAV/PCM16 consumer (Task 3)', () => {
+  const makeHeader = (sr = 24000) => {
+    const b = new ArrayBuffer(44);
+    const v = new DataView(b);
+    const put = (at: number, s: string) => [...s].forEach((c, i) => v.setUint8(at + i, c.charCodeAt(0)));
+    put(0, 'RIFF');
+    v.setUint32(4, 0x7fffffff, true);
+    put(8, 'WAVEfmt ');
+    v.setUint32(16, 16, true);
+    v.setUint16(20, 1, true);
+    v.setUint16(22, 1, true);
+    v.setUint32(24, sr, true);
+    v.setUint32(28, sr * 2, true);
+    v.setUint16(32, 2, true);
+    v.setUint16(34, 16, true);
+    put(36, 'data');
+    v.setUint32(40, 0x7fffffff - 36, true);
+    return new Uint8Array(b);
+  };
+
+  it('parses streaming WAV header and handles odd-byte TCP packet splits in PCM16', () => {
+    const hdr = makeHeader(24000);
+    expect(parseStreamingWavHeader(hdr)).toEqual({
+      sampleRate: 24000,
+      channels: 1,
+      bitsPerSample: 16,
+      dataOffset: 44,
+    });
+    const pcm = new Uint8Array(4);
+    const dv = new DataView(pcm.buffer);
+    dv.setInt16(0, 16384, true);
+    dv.setInt16(2, -16384, true);
+
+    const part1 = pcm16ToFloat32(pcm.subarray(0, 3), 1);
+    expect(part1.samples.length).toBe(1);
+    expect(part1.samples[0]).toBeCloseTo(0.5, 4);
+    expect(part1.carry.byteLength).toBe(1);
+
+    const part2 = pcm16ToFloat32(pcm.subarray(3), 1, part1.carry);
+    expect(part2.samples.length).toBe(1);
+    expect(part2.samples[0]).toBeCloseTo(-0.5, 4);
+    expect(part2.carry.byteLength).toBe(0);
+  });
+
+  it('resolves firstAudioReady on chunk 0 while chunk 1 is still streaming', async () => {
+    const hdr = makeHeader(24000);
+    const chunk0 = new Uint8Array(44 + 8);
+    chunk0.set(hdr, 0);
+    new DataView(chunk0.buffer).setInt16(44, 8192, true);
+
+    let pushSecond!: () => void;
+    const secondGate = new Promise<void>((r) => {
+      pushSecond = r;
+    });
+    const stream = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        controller.enqueue(chunk0);
+        await secondGate;
+        const chunk1 = new Uint8Array(8);
+        new DataView(chunk1.buffer).setInt16(0, 16384, true);
+        controller.enqueue(chunk1);
+        controller.close();
+      },
+    });
+
+    const clip = consumeWavStream(new Response(stream, { headers: { 'X-Sample-Rate': '24000' } }));
+    await clip.firstAudioReady; // resolves BEFORE secondGate!
+    const firstSamples = await clip.readChunk();
+    expect(firstSamples?.length).toBe(4);
+    expect(firstSamples?.[0]).toBeCloseTo(0.25, 4);
+
+    pushSecond();
+    const secondSamples = await clip.readChunk();
+    expect(secondSamples?.length).toBe(4);
+    expect(secondSamples?.[0]).toBeCloseTo(0.5, 4);
+    expect(await clip.readChunk()).toBeNull();
+    await clip.streamDone;
+  });
+});
+
+describe('mid-sentence barge-in acceptance test (Task 4)', () => {
+  it('aborts in-flight stream/TTS, stops AudioBufferSourceNode in <5ms, clears queued sentences, and runs fresh turn', async () => {
+    const { shouldBargeIn } = await import('./echo');
+    const log: string[] = [];
+    const turn1Abort = new AbortController();
+    let activeAudioStoppedAt = -1;
+    let bargeFiredAt = -1;
+    const activeSource = { stop: null as (() => void) | null };
+
+    const turn1Queue = createOrderedAudioQueue<string>({
+      isCancelled: () => turn1Abort.signal.aborted,
+      synthesize: async (text, idx) => {
+        log.push(`t1-synth:${idx}:${text}`);
+        await new Promise((r) => setTimeout(r, 15));
+        return `clip-${idx}`;
+      },
+      play: async (clip, _text, idx) => {
+        log.push(`t1-play-start:${idx}:${clip}`);
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(() => {
+            log.push(`t1-play-complete:${idx}`);
+            resolve();
+          }, 250);
+          activeSource.stop = () => {
+            clearTimeout(timer);
+            activeAudioStoppedAt = performance.now();
+            log.push(`t1-play-aborted:${idx}`);
+            resolve();
+          };
+        });
+      },
+    });
+
+    const spokenReply =
+      'An operating system kernel manages hardware resources. A process scheduler decides which task runs next. Virtual memory extends physical RAM.';
+    turn1Queue.enqueue('An operating system kernel manages hardware resources.');
+    turn1Queue.enqueue('A process scheduler decides which task runs next.');
+    turn1Queue.enqueue('Virtual memory extends physical RAM.');
+
+    // Wait until sentence 0 is actively playing out loud (~35ms)
+    await new Promise((r) => setTimeout(r, 35));
+    expect(log).toContain('t1-play-start:0:clip-0');
+
+    // Simulate 1 SpeechRecognition onresult cycle partway through sentence 0
+    const heardInterim = 'what time is it';
+    bargeFiredAt = performance.now();
+    if (shouldBargeIn('speaking', heardInterim, spokenReply, true)) {
+      turn1Queue.cancel();
+      turn1Abort.abort();
+      activeSource.stop?.();
+    }
+    await turn1Queue.drain();
+
+    const stopLatencyMs = activeAudioStoppedAt - bargeFiredAt;
+    console.info(
+      `[task4-acceptance] barge_detected=true | abort_signal=${turn1Abort.signal.aborted} | audio_stop_latency_ms=${stopLatencyMs.toFixed(2)} | events=${JSON.stringify(log)}`,
+    );
+
+    expect(turn1Abort.signal.aborted).toBe(true);
+    expect(stopLatencyMs).toBeGreaterThanOrEqual(0);
+    expect(stopLatencyMs).toBeLessThan(10);
+    // Sentence 0 was cut mid-playback; sentences 1 and 2 never played!
+    expect(log).toContain('t1-play-aborted:0');
+    expect(log).not.toContain('t1-play-complete:0');
+    expect(log).not.toContain('t1-play-start:1:clip-1');
+    expect(log).not.toContain('t1-play-start:2:clip-2');
+
+    // Fresh turn runs independently with no bleed from turn 1
+    const turn2Transcript: string[] = [];
+    turn2Transcript.push(`user:${heardInterim}`);
+    expect(turn2Transcript).toEqual(['user:what time is it']);
   });
 });

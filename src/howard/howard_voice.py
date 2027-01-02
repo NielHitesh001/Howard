@@ -8,10 +8,12 @@ Tune with HOWARD_VOICE / HOWARD_PITCH / HOWARD_FX (0 = clean, 1 = default, 2 = h
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterator
 import functools
 import io
 import os
 import re
+import struct
 import threading
 
 import numpy as np
@@ -114,6 +116,153 @@ def warm() -> None:
         import soundfile  # noqa: F401
 
     threading.Thread(target=load, name="howard-voice-warm", daemon=True).start()
+
+
+_CLAUSE_PUNCT_RE = re.compile(r"(?<=[,;:.!?…।—–-])\s+")
+_PHRASE_CONNECTOR_RE = re.compile(
+    r"\s+(?=(?:while|because|although|though|whereas|whether|unless|until|"
+    r"which|that|where|when|before|after|across|through|during|without|"
+    r"and|but|or|so|with|for|from|into|under|over)\b)",
+    re.I,
+)
+
+
+def split_tts_clauses(text: str, min_words: int = 4, max_words_unsplit: int = 9) -> list[str]:
+    """Split a sentence into natural prosodic sub-clauses for low-latency TTS streaming.
+
+    1. Splits at punctuation breaks (commas, semicolons, colons, dashes), merging tiny
+       fragments (< ``min_words``) into their neighbor so intonation stays natural.
+    2. If any unpunctuated clause exceeds ``max_words_unsplit`` words, splits once at a
+       natural conjunction/preposition boundary (or midpoint word boundary for long
+       run-ons) so the first audio chunk arrives well before full-sentence synthesis.
+    """
+    cleaned = re.sub(r"\s+", " ", (text or "")).strip()
+    if not cleaned:
+        return []
+    raw_parts = [p.strip() for p in _CLAUSE_PUNCT_RE.split(cleaned) if p.strip()]
+    merged: list[str] = []
+    for part in raw_parts:
+        if merged and len(merged[-1].split()) < min_words:
+            merged[-1] = f"{merged[-1]} {part}"
+        else:
+            merged.append(part)
+    if len(merged) > 1 and len(merged[-1].split()) < 3:
+        tail = merged.pop()
+        merged[-1] = f"{merged[-1]} {tail}"
+
+    out: list[str] = []
+    for clause in merged:
+        words = clause.split()
+        if len(words) <= max_words_unsplit:
+            out.append(clause)
+            continue
+        # Try a natural conjunction/preposition break near the first 4..9 words.
+        best_split: tuple[str, str] | None = None
+        for m in _PHRASE_CONNECTOR_RE.finditer(clause):
+            left = clause[: m.start()].strip()
+            right = clause[m.end() :].strip()
+            lw, rw = len(left.split()), len(right.split())
+            if lw >= min_words and rw >= 3:
+                best_split = (left, right)
+                if lw <= max_words_unsplit:
+                    break
+        if best_split is not None:
+            out.append(best_split[0])
+            out.extend(split_tts_clauses(best_split[1], min_words=min_words, max_words_unsplit=max_words_unsplit))
+        elif len(words) >= 13:
+            mid = min(7, len(words) // 2)
+            out.append(" ".join(words[:mid]))
+            out.extend(split_tts_clauses(" ".join(words[mid:]), min_words=min_words, max_words_unsplit=max_words_unsplit))
+        else:
+            out.append(clause)
+    return out
+
+
+def streaming_wav_header(sr: int = 24000, channels: int = 1, bits_per_sample: int = 16) -> bytes:
+    """44-byte RIFF/WAVE PCM header with streaming (0x7FFFFFFF) data length."""
+    byte_rate = sr * channels * (bits_per_sample // 8)
+    block_align = channels * (bits_per_sample // 8)
+    stream_len = 0x7FFFFFFF
+    return struct.pack(
+        "<4sI4s4sIHHIIHH4sI",
+        b"RIFF",
+        stream_len,
+        b"WAVE",
+        b"fmt ",
+        16,
+        1,  # PCM
+        channels,
+        sr,
+        byte_rate,
+        block_align,
+        bits_per_sample,
+        b"data",
+        stream_len - 36,
+    )
+
+
+def pcm16_bytes(audio: np.ndarray) -> bytes:
+    """Convert float32 mono [-1, 1] audio samples to 16-bit signed LE PCM bytes."""
+    x = audio.mean(axis=1) if audio.ndim > 1 else audio
+    pcm = (np.clip(x, -1.0, 1.0) * 32767.0).astype("<i2")
+    return pcm.tobytes()
+
+
+def synth_stream(
+    text: str, voice: str | None = None, rate: float | str | None = None
+) -> Iterator[tuple[np.ndarray, int, bool]]:
+    """Incremental generator yielding ``(mono_float32_chunk, sample_rate, cached)``.
+
+    Short lines (<= 60 chars) hit the in-memory ``_short`` LRU cache in one shot
+    (``cached=True`` on hit). Longer sentences split into prosodic clauses via
+    ``split_tts_clauses`` so chunk 0 arrives as soon as the opening clause finishes
+    synthesizing rather than waiting for the entire sentence.
+    """
+    rv = resolve_voice(voice)
+    rr = resolve_rate(rate)
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return
+    if len(cleaned) <= 60:
+        before = _short.cache_info().hits
+        audio, sr = _short(cleaned, rv, rr)
+        cached = _short.cache_info().hits > before
+        yield audio, sr, cached
+        return
+
+    clauses = split_tts_clauses(cleaned) or [cleaned]
+    if len(clauses) == 1:
+        audio, sr = _synth(clauses[0], rv, rr)
+        if len(audio):
+            yield audio, sr, False
+        return
+
+    from concurrent.futures import Future, ThreadPoolExecutor
+
+    def _synth_one(clause: str) -> tuple[np.ndarray, int, bool]:
+        if len(clause) <= 60:
+            before = _short.cache_info().hits
+            a, s = _short(clause, rv, rr)
+            return a, s, _short.cache_info().hits > before
+        a, s = _synth(clause, rv, rr)
+        return a, s, False
+
+    # Synthesize clauses concurrently (up to 3 workers) so Edge-TTS TLS/WebSocket
+    # handshakes overlap while still yielding chunks strictly in sentence order
+    # the instant clause 0 finishes.
+    pool = ThreadPoolExecutor(max_workers=min(3, len(clauses)), thread_name_prefix="howard-tts")
+    futures: list[Future[tuple[np.ndarray, int, bool]]] = [
+        pool.submit(_synth_one, c) for c in clauses
+    ]
+    try:
+        for fut in futures:
+            audio, sr, cached = fut.result()
+            if len(audio):
+                yield audio, sr, cached
+    finally:
+        for fut in futures:
+            fut.cancel()
+        pool.shutdown(wait=False, cancel_futures=True)
 
 
 def synth(

@@ -50,8 +50,7 @@ export function toWav16k(samples: Float32Array, rate: number): Blob {
 /** Words people stop on while thinking of the rest: "and", "to", "because"... A word that
  *  also ends whole sentences ("Mach die Tür zu.") is left out: it would slow those down. */
 const STOPPED_ON = [
-  'a an the and or but so because if when then than to of for from with in on at by about my your is are um+ uh+ er+ hmm+ like maybe',
-  'too', // how Whisper hears a last "to"
+  'a an the and or nor yet but so because although though while since unless until whether if when where which that who whom whose than then to too into onto of for from with without within in on at by about as after before between through during under over against my your our their his her its this these those is are was were um+ uh+ er+ erm+ ah+ hmm+ hm+ like maybe',
   'und oder aber weil dass wenn für mit von der den dem eine einen meine meinen', // German
   'y o pero porque que de del para con por en el los las un una mi', // Spanish
   'et ou mais du des pour avec dans le les une mon', // French
@@ -67,10 +66,25 @@ const STOPPED_ON = [
 // \b only knows a-z, so the word's start is spelled out
 const UNFINISHED = new RegExp(`(?:^|[^\\p{L}\\p{M}])(?:${STOPPED_ON})[^\\p{L}\\p{M}\\p{N}]*$`, 'iu');
 
+export const DEFAULT_PAUSE_MS_SHORT = 650;
+
 /** Does this read as a whole sentence? Then there's no need to wait the full pause. */
 export function soundsFinished(text: string): boolean {
   const t = text.trim();
   return /[.!?…।。！？؟۔]["”'’»」]?$/.test(t) && !/(\.\.\.|…)["”'’»」]?$/.test(t) && !UNFINISHED.test(t);
+}
+
+/**
+ * Pure clause-continuation detector for adaptive speech endpointing.
+ * True when `text` is empty or ends in a conjunction, preposition, determiner,
+ * relative pronoun, hesitation filler ("um", "uh"), or open trailing punctuation
+ * (comma, colon, dash, ellipsis) — indicating the speaker is likely mid-clause
+ * and needs the full `pause_ms` ceiling rather than `pause_ms_short`.
+ */
+export function likelyIncomplete(text: string): boolean {
+  const t = text.trim();
+  if (!t) return true;
+  return /[,;:\-–—]$/.test(t) || /(\.\.\.|…)["”'’»」]?$/.test(t) || UNFINISHED.test(t);
 }
 
 /** The first part of a reply to say, if a long first sentence has a natural break: its
@@ -79,47 +93,396 @@ export function firstClause(text: string): string {
   return text.match(/^[^.!?…।]{24,}?[^\d\s][,;:](?=\s)/)?.[0] ?? '';
 }
 
+const ABBREV_TAIL_RE = /\b(?:Mr|Mrs|Ms|Mx|Dr|Prof|Sr|Jr|St|vs|etc|e\.g|i\.e|No|Fig|Vol)\.\s*$/i;
+
+/**
+ * Drain completed sentences from a streaming LLM text buffer using the same
+ * `[.!?।]` sentence boundary family as `howard_reply_stream` (`remember_said`),
+ * without prematurely splitting decimal numbers (`3.14`) or titles (`Dr. Smith`).
+ *
+ * Unlike the old `^([\s\S]*?[.!?…।])(\s+)` check, this also flushes a completed
+ * sentence at the end of the current chunk (`\s*$`) when followed by end-of-chunk
+ * and non-numeric/non-abbreviation context, so single-sentence replies and BPE
+ * tokens ending in `.`/`?`/`!` start TTS synthesis immediately without waiting
+ * for the next token's leading space or stream close.
+ */
+export function drainCompleteSentences(buffer: string): { sentences: string[]; rest: string } {
+  const sentences: string[] = [];
+  let pending = buffer;
+
+  for (;;) {
+    // 1. Punctuation already followed by whitespace: examine earliest candidate.
+    const wsMatch = pending.match(/^([\s\S]*?[.!?…।])(\s+)/);
+    if (wsMatch) {
+      const candidate = wsMatch[1].trim();
+      const consumed = wsMatch[0].length;
+      if (
+        candidate &&
+        !ABBREV_TAIL_RE.test(candidate) &&
+        // Avoid splitting "1. " list markers with no words yet
+        /[a-z\u0900-\u097f]/i.test(candidate)
+      ) {
+        sentences.push(candidate);
+        pending = pending.slice(consumed);
+        continue;
+      }
+      // If it was an abbreviation like "Dr. ", look past it for the next real boundary.
+      const afterAbbrev = pending.slice(consumed);
+      const nextMatch = afterAbbrev.match(/^([\s\S]*?[.!?…।])(\s+)/);
+      if (nextMatch) {
+        const joined = (pending.slice(0, consumed) + nextMatch[1]).trim();
+        if (!ABBREV_TAIL_RE.test(joined) && /[a-z\u0900-\u097f]/i.test(joined)) {
+          sentences.push(joined);
+          pending = afterAbbrev.slice(nextMatch[0].length);
+          continue;
+        }
+      }
+    }
+
+    // 2. Sentence boundary right at the end of the streamed buffer (`[.!?।]\s*$`,
+    //    matching server-side `remember_said`). Guard `.` against digits (`3.` -> `3.14`),
+    //    ellipses in progress (`..`), single initials (`A.`), and abbreviations (`Dr.`).
+    const tailMatch = pending.match(/^([\s\S]*?([.!?…।]))\s*$/);
+    if (tailMatch) {
+      const candidate = tailMatch[1].trim();
+      const punct = tailMatch[2];
+      const isDot = punct === '.';
+      const safeDot =
+        !isDot ||
+        (!/\d\.$/.test(candidate) &&
+          !/\.\.$/.test(candidate) &&
+          !/(?:^|\s)[A-Z]\.$/.test(candidate) &&
+          !ABBREV_TAIL_RE.test(candidate));
+      if (candidate && safeDot && /[a-z\u0900-\u097f]{2,}/i.test(candidate)) {
+        sentences.push(candidate);
+        pending = '';
+      }
+    }
+    break;
+  }
+
+  return { sentences, rest: pending };
+}
+
+/**
+ * Decoupled two-stage sentence TTS pipeline:
+ * 1. `synthChain` runs TTS synthesis in strict FIFO sentence order (preventing
+ *    backend lock inversion on Kokoro's `_pipeline_lock` while prefetching sentence N+1
+ *    in parallel while sentence N is playing out loud).
+ * 2. `playChain` plays resulting audio clips back-to-back in order, starting clip 1
+ *    the instant clip 1 is synthesized without waiting for clip 2+.
+ */
+export function createOrderedAudioQueue<T>(opts: {
+  synthesize: (text: string, index: number) => Promise<T | null>;
+  afterSynthReady?: (clip: T | null, index: number) => Promise<void>;
+  play: (clip: T | null, text: string, index: number) => Promise<void>;
+  isCancelled?: () => boolean;
+}) {
+  let cancelled = false;
+  let count = 0;
+  let synthChain: Promise<unknown> = Promise.resolve();
+  let playChain: Promise<void> = Promise.resolve();
+  const stopped = () => cancelled || Boolean(opts.isCancelled?.());
+
+  return {
+    enqueue(text: string): void {
+      if (stopped() || !text.trim()) return;
+      const idx = count++;
+      const clipPromise = synthChain.then(
+        () => (stopped() ? null : opts.synthesize(text, idx)),
+        () => null,
+      ) as Promise<T | null>;
+      synthChain = clipPromise.then(
+        (clip) => (stopped() || !opts.afterSynthReady ? undefined : opts.afterSynthReady(clip, idx)),
+        () => undefined,
+      );
+      playChain = playChain.then(async () => {
+        if (stopped()) return;
+        const clip = await clipPromise;
+        if (stopped()) return;
+        await opts.play(clip, text, idx);
+      });
+    },
+    cancel(): void {
+      cancelled = true;
+    },
+    drain(): Promise<void> {
+      return playChain;
+    },
+    size(): number {
+      return count;
+    },
+  };
+}
+
+export type WavStreamInfo = {
+  sampleRate: number;
+  channels: number;
+  bitsPerSample: number;
+  dataOffset: number;
+};
+
+/**
+ * Parse a standard RIFF/WAVE PCM16 header from the initial bytes of a streamed TTS response.
+ * Returns `null` if the buffer is not PCM16 RIFF WAVE (caller can fall back to `decodeAudioData`).
+ */
+export function parseStreamingWavHeader(bytes: Uint8Array): WavStreamInfo | null {
+  if (bytes.byteLength < 44) return null;
+  const ascii = (from: number, len: number) =>
+    String.fromCharCode(...bytes.subarray(from, from + len));
+  if (ascii(0, 4) !== 'RIFF' || ascii(8, 4) !== 'WAVE') return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let pos = 12;
+  let audioFormat = 0;
+  let channels = 1;
+  let sampleRate = 24000;
+  let bitsPerSample = 16;
+  while (pos + 8 <= bytes.byteLength) {
+    const id = ascii(pos, 4);
+    const size = view.getUint32(pos + 4, true);
+    if (id === 'fmt ') {
+      if (pos + 8 + 16 > bytes.byteLength) return null;
+      audioFormat = view.getUint16(pos + 8, true);
+      channels = view.getUint16(pos + 10, true);
+      sampleRate = view.getUint32(pos + 12, true);
+      bitsPerSample = view.getUint16(pos + 22, true);
+    } else if (id === 'data') {
+      if (audioFormat !== 1 || bitsPerSample !== 16 || channels < 1) return null;
+      return { sampleRate, channels, bitsPerSample, dataOffset: pos + 8 };
+    }
+    pos += 8 + size + (size % 2);
+  }
+  return null;
+}
+
+/**
+ * Decode 16-bit signed little-endian PCM bytes into normalized Float32 mono samples,
+ * returning any trailing odd byte in `carry` for the next streamed network chunk.
+ */
+export function pcm16ToFloat32(
+  chunk: Uint8Array,
+  channels = 1,
+  prevCarry?: Uint8Array,
+): { samples: Float32Array; carry: Uint8Array } {
+  let merged = chunk;
+  if (prevCarry && prevCarry.byteLength > 0) {
+    merged = new Uint8Array(prevCarry.byteLength + chunk.byteLength);
+    merged.set(prevCarry, 0);
+    merged.set(chunk, prevCarry.byteLength);
+  }
+  const frameBytes = 2 * Math.max(1, channels);
+  const usableBytes = merged.byteLength - (merged.byteLength % frameBytes);
+  const frames = usableBytes / frameBytes;
+  const samples = new Float32Array(frames);
+  const view = new DataView(merged.buffer, merged.byteOffset, usableBytes);
+  if (channels === 1) {
+    for (let i = 0; i < frames; i++) {
+      samples[i] = view.getInt16(i * 2, true) / 32768;
+    }
+  } else {
+    for (let i = 0; i < frames; i++) {
+      let sum = 0;
+      for (let c = 0; c < channels; c++) {
+        sum += view.getInt16(i * frameBytes + c * 2, true) / 32768;
+      }
+      samples[i] = sum / channels;
+    }
+  }
+  return {
+    samples,
+    carry: merged.slice(usableBytes),
+  };
+}
+
+export type StreamedAudioClip = {
+  sampleRate: number;
+  firstAudioReady: Promise<void>;
+  streamDone: Promise<void>;
+  fallbackBlob: Blob | null;
+  readChunk: () => Promise<Float32Array | null>;
+};
+
+/**
+ * Incrementally consume a streaming `audio/wav` `Response` into float32 PCM chunks.
+ * - `firstAudioReady` resolves the moment the first decoded audio frames arrive
+ *   (so playback starts immediately before the rest of the clip finishes generating).
+ * - `streamDone` resolves once the HTTP stream closes (so the next sentence's TTS
+ *   prefetch begins right away while the current sentence is still playing out loud).
+ */
+export function consumeWavStream(res: Response): StreamedAudioClip {
+  if (!res.body || typeof res.body.getReader !== 'function') {
+    let fallbackBlob: Blob | null = null;
+    const p = res
+      .blob()
+      .then((b) => {
+        fallbackBlob = b;
+      })
+      .catch(() => undefined);
+    const clip: StreamedAudioClip = {
+      sampleRate: 24000,
+      firstAudioReady: p,
+      streamDone: p,
+      get fallbackBlob() {
+        return fallbackBlob;
+      },
+      readChunk: async () => null,
+    };
+    return clip;
+  }
+
+  const queue: Float32Array[] = [];
+  let ended = false;
+  let sampleRate = Number(res.headers.get('x-sample-rate')) || 24000;
+  let fallbackBlob: Blob | null = null;
+  let waiter: (() => void) | null = null;
+  const wake = () => {
+    const w = waiter;
+    waiter = null;
+    w?.();
+  };
+
+  let resolveFirst!: () => void;
+  let firstResolved = false;
+  const firstAudioReady = new Promise<void>((r) => {
+    resolveFirst = r;
+  });
+  const markFirst = () => {
+    if (!firstResolved) {
+      firstResolved = true;
+      resolveFirst();
+    }
+  };
+
+  const streamDone = (async () => {
+    const reader = res.body!.getReader();
+    let headerBuf = new Uint8Array(0);
+    let header: WavStreamInfo | null = null;
+    let rawFallback: Uint8Array[] | null = null;
+    let carry = new Uint8Array(0);
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || !value.byteLength) continue;
+        if (rawFallback) {
+          rawFallback.push(value);
+          continue;
+        }
+        if (!header) {
+          const next = new Uint8Array(headerBuf.byteLength + value.byteLength);
+          next.set(headerBuf, 0);
+          next.set(value, headerBuf.byteLength);
+          headerBuf = next;
+          if (headerBuf.byteLength < 44) continue;
+          header = parseStreamingWavHeader(headerBuf);
+          if (!header) {
+            rawFallback = [headerBuf];
+            continue;
+          }
+          sampleRate = header.sampleRate;
+          const bodyBytes = headerBuf.subarray(header.dataOffset);
+          headerBuf = new Uint8Array(0);
+          if (bodyBytes.byteLength > 0) {
+            const dec = pcm16ToFloat32(bodyBytes, header.channels, carry);
+            carry = new Uint8Array(dec.carry);
+            if (dec.samples.length > 0) {
+              queue.push(dec.samples);
+              markFirst();
+              wake();
+            }
+          }
+          continue;
+        }
+        const dec = pcm16ToFloat32(value, header.channels, carry);
+        carry = new Uint8Array(dec.carry);
+        if (dec.samples.length > 0) {
+          queue.push(dec.samples);
+          markFirst();
+          wake();
+        }
+      }
+      if (rawFallback) {
+        fallbackBlob = new Blob(rawFallback as BlobPart[], { type: 'audio/wav' });
+      } else if (!header && headerBuf.byteLength > 0) {
+        fallbackBlob = new Blob([headerBuf], { type: 'audio/wav' });
+      }
+    } catch {
+      // Aborted or interrupted stream: close out cleanly.
+    } finally {
+      ended = true;
+      markFirst();
+      wake();
+    }
+  })();
+
+  return {
+    get sampleRate() {
+      return sampleRate;
+    },
+    firstAudioReady,
+    streamDone,
+    get fallbackBlob() {
+      return fallbackBlob;
+    },
+    async readChunk(): Promise<Float32Array | null> {
+      while (queue.length === 0 && !ended) {
+        await new Promise<void>((r) => {
+          waiter = r;
+        });
+      }
+      return queue.shift() ?? null;
+    },
+  };
+}
+
 /** How long to stay quiet before a finished sentence is answered: well under the pause
  *  set in Settings, which stays the limit for one that sounds unfinished. */
-export const finishedPauseMs = (pauseMs: number): number => Math.max(500, pauseMs * 0.4);
+export const finishedPauseMs = (pauseMs: number, pauseMsShort?: number): number => {
+  if (typeof pauseMsShort === 'number' && Number.isFinite(pauseMsShort)) {
+    return Math.min(pauseMs, Math.max(250, Math.round(pauseMsShort)));
+  }
+  return Math.max(500, pauseMs * 0.4);
+};
 
-/** True when an utterance explicitly trails on a connector, filler, comma, or ellipsis. */
+/** True when a non-empty utterance explicitly trails on a connector, filler, comma, or ellipsis. */
 export function isUnfinishedUtterance(text: string): boolean {
   const t = text.trim();
   if (!t) return false;
-  return /[,;:\-–—]$/.test(t) || /(\.\.\.|…)["”'’»」]?$/.test(t) || UNFINISHED.test(t);
+  return likelyIncomplete(t);
 }
 
 /** Extended ceiling when a spoken utterance does not yet read as finished (e.g. mid-sentence
- *  thinking pause). Bounded at <= 4.5 s so long pauses still terminate deterministically. */
+ *  thinking pause in raw VAD/Whisper mode). Bounded at <= 4.5 s so long pauses still terminate. */
 export const unfinishedPauseMs = (pauseMs: number): number =>
   Math.min(4500, Math.max(pauseMs + 800, Math.round(pauseMs * 1.6)));
 
 /** Silence cutoff for Whisper mode:
- *  - Resolved & soundsFinished() === true -> fast finishedPauseMs (e.g. 640 ms at 1600 ms)
- *  - Resolved & soundsFinished() === false (or draft still transcribing) -> extended unfinishedPauseMs */
+ *  - Resolved & finished -> fast short pause (`pauseMsShort`, capped by `pauseMs`)
+ *  - Resolved & unfinished (or draft still transcribing) -> extended unfinishedPauseMs */
 export function whisperCutoffMs(
   pauseMs: number,
   draft: { resolved?: boolean; finished: boolean } | null,
+  pauseMsShort?: number,
 ): number {
   if (draft?.resolved) {
-    return draft.finished ? finishedPauseMs(pauseMs) : unfinishedPauseMs(pauseMs);
+    return draft.finished ? finishedPauseMs(pauseMs, pauseMsShort) : unfinishedPauseMs(pauseMs);
   }
   return unfinishedPauseMs(pauseMs);
 }
 
-/** Silence cutoff for Browser SpeechRecognition mode (which often omits punctuation on complete phrases):
- *  - Final & punctuated complete -> finishedPauseMs
- *  - Dangling connector/filler/ellipsis -> unfinishedPauseMs
- *  - Otherwise -> pauseMs */
+/** Adaptive silence cutoff for Browser SpeechRecognition mode (which rarely emits
+ *  trailing punctuation on complete spoken commands):
+ *  - Keeps `pauseMs` as the ceiling whenever `likelyIncomplete(liveText)` is true.
+ *  - Uses the short timeout (`pauseMsShort`, default 650 ms, capped at `pauseMs`)
+ *    when the utterance does not end on a clause-continuation cue. */
 export function browserCutoffMs(
   pauseMs: number,
   liveText: string,
-  isFinal: boolean,
+  _isFinal = false,
+  pauseMsShort = DEFAULT_PAUSE_MS_SHORT,
 ): number {
-  if (isFinal && soundsFinished(liveText)) return finishedPauseMs(pauseMs);
-  if (isUnfinishedUtterance(liveText)) return unfinishedPauseMs(pauseMs);
-  return pauseMs;
+  if (likelyIncomplete(liveText)) return pauseMs;
+  return Math.min(pauseMs, Math.max(250, Math.round(pauseMsShort)));
 }
 
 export const VAD_ONSET_MS = 120;

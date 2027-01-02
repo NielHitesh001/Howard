@@ -1275,8 +1275,12 @@ def _tts_voice_and_speed(request: Request, backend) -> tuple[str, float]:
 
 
 @speech_router.post("/synthesize")
-async def synthesize_speech(request: Request, body: SpeechSynthesizeRequest):
-    """Synthesize text to speech and return the audio as WAV."""
+async def synthesize_speech(
+    request: Request,
+    body: SpeechSynthesizeRequest,
+    stream: bool = False,
+):
+    """Synthesize text to speech and return the audio as WAV (buffered or chunk-streamed)."""
     text = body.text.strip()
     if not text:
         raise HTTPException(status_code=400, detail="Missing 'text'")
@@ -1300,6 +1304,61 @@ async def synthesize_speech(request: Request, body: SpeechSynthesizeRequest):
         voice_id = body.voice_id
     if body.speed is not None:
         speed = body.speed
+
+    if stream and hasattr(backend, "synthesize_stream"):
+        from fastapi.responses import StreamingResponse
+        from howard import howard_voice
+
+        gen = backend.synthesize_stream(text, voice_id=voice_id, speed=speed)
+        try:
+            first = await asyncio.to_thread(next, gen, None)
+        except Exception as exc:
+            logger.exception("Streaming speech synthesis failed")
+            raise HTTPException(status_code=500, detail="Speech synthesis failed") from exc
+        first_ms = round((time.perf_counter() - tts_t0) * 1000, 1)
+        voice_telemetry.record_tts(
+            engine=getattr(backend, "backend_id", "tts"),
+            tts_ms=first_ms,
+            chars=len(text),
+            voice_id=voice_id,
+        )
+        if first is None:
+            return Response(
+                content=howard_voice.streaming_wav_header(24000),
+                media_type="audio/wav",
+                headers={
+                    "Cache-Control": "no-store",
+                    "X-Voice-Id": voice_id,
+                    "X-Voice-Rate": str(speed),
+                    "X-Sample-Rate": "24000",
+                    "X-TTS-Ms": str(first_ms),
+                    "X-TTS-Cached": "0",
+                },
+            )
+        first_audio, sr = first
+
+        async def _chunk_body():
+            yield howard_voice.streaming_wav_header(sr) + howard_voice.pcm16_bytes(first_audio)
+            while True:
+                nxt = await asyncio.to_thread(next, gen, None)
+                if nxt is None:
+                    break
+                chunk_audio, _sr = nxt
+                yield howard_voice.pcm16_bytes(chunk_audio)
+
+        return StreamingResponse(
+            _chunk_body(),
+            media_type="audio/wav",
+            headers={
+                "Cache-Control": "no-store",
+                "X-Accel-Buffering": "no",
+                "X-Voice-Id": voice_id,
+                "X-Voice-Rate": str(speed),
+                "X-Sample-Rate": str(sr),
+                "X-TTS-Ms": str(first_ms),
+                "X-TTS-Cached": "0",
+            },
+        )
 
     try:
         result = await asyncio.to_thread(
@@ -1325,8 +1384,10 @@ async def synthesize_speech(request: Request, body: SpeechSynthesizeRequest):
         media_type="audio/wav",
         headers={
             "X-Voice-Id": result.voice_id or voice_id,
+            "X-Voice-Rate": str(speed),
             "X-Sample-Rate": str(result.sample_rate),
             "X-TTS-Ms": str(tts_ms),
+            "X-TTS-Cached": "0",
         },
     )
 

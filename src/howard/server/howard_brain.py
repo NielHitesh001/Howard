@@ -300,6 +300,13 @@ def set_active_local_model(
         os.environ["OMNIROUTE_LOCAL_FALLBACK"] = chosen
     if persist:
         _write_voice_settings({"local_model": chosen})
+    if "pytest" not in sys.modules and _keepalive_enabled():
+        threading.Thread(
+            target=_ping_local_keepalive,
+            args=(chosen,),
+            name="howard-ollama-preload",
+            daemon=True,
+        ).start()
     return {
         "ok": True,
         "active": chosen,
@@ -1248,7 +1255,6 @@ def _local_payload(
         "model": LOCAL_MODEL,
         "messages": norm_messages,
         "stream": stream,
-        "keep_alive": os.environ.get("HOWARD_KEEP_ALIVE", "30m"),
         # Qwen3.5 spends 2-4s+ thinking silently unless think=False;
         # native /api/chat also honors num_ctx and num_predict.
         "think": False,
@@ -1258,6 +1264,8 @@ def _local_payload(
             "num_predict": _int_env("HOWARD_LOCAL_MAX_TOKENS", 180),
         },
     }
+    if _keepalive_enabled():
+        payload["keep_alive"] = _ollama_keep_alive()
     if tools:
         payload["tools"] = tools
     return payload
@@ -3942,41 +3950,60 @@ class _SpeakRequest(BaseModel):
 
 
 @howard_router.post("/v1/howard/speak")
-def howard_speak(req: _SpeakRequest, request: Request) -> Response:
-    """Howard's voice for the HUD: Edge neural voice + metallic effect, as WAV."""
+def howard_speak(req: _SpeakRequest, request: Request) -> StreamingResponse:
+    """Stream Howard's voice (Edge neural + metallic DSP) as chunked RIFF WAV/PCM16.
+
+    Response headers:
+    - ``X-TTS-Ms``: server time (ms) until the *first* audio chunk is ready.
+    - ``X-TTS-Cached``: ``"1"`` if the first chunk was served from the in-memory LRU cache, ``"0"`` otherwise.
+    - ``X-Voice-Id`` / ``X-Voice-Rate`` / ``X-Sample-Rate``: active voice, rate, and PCM sample rate.
+    """
     _check(request, json_body=True)
     from howard import howard_voice
     from howard.server import voice_telemetry
 
     v_id = howard_voice.resolve_voice(req.voice)
     v_rate = howard_voice.resolve_rate(req.rate)
-    before_hits = howard_voice._short.cache_info().hits if len(req.text) <= 60 else 0
     t0 = time.perf_counter()
+    gen = howard_voice.synth_stream(req.text, voice=v_id, rate=v_rate)
     try:
-        audio, sr = howard_voice.synth(req.text, voice=v_id, rate=v_rate)
-        wav = howard_voice.wav_bytes(audio, sr)
+        first = next(gen, None)
+        if first is None:
+            raise ValueError("empty text")
+        first_audio, sr, first_cached = first
     except Exception as exc:
         logger.warning("Howard voice failed: %s", type(exc).__name__)
         raise HTTPException(status_code=503, detail="voice unavailable") from exc
-    tts_ms = round((time.perf_counter() - t0) * 1000, 1)
-    after_hits = howard_voice._short.cache_info().hits if len(req.text) <= 60 else 0
-    cached = after_hits > before_hits
+
+    first_tts_ms = round((time.perf_counter() - t0) * 1000, 1)
     voice_telemetry.record_tts(
         engine="howard",
-        tts_ms=tts_ms,
+        tts_ms=first_tts_ms,
         chars=len(req.text),
         voice_id=v_id,
-        cached=cached,
+        cached=first_cached,
     )
-    return Response(
-        wav,
+
+    def stream_wav():
+        yield howard_voice.streaming_wav_header(sr) + howard_voice.pcm16_bytes(first_audio)
+        for chunk_audio, _chunk_sr, _cached in gen:
+            try:
+                yield howard_voice.pcm16_bytes(chunk_audio)
+            except Exception as exc:
+                logger.warning("Howard voice stream chunk failed: %s", type(exc).__name__)
+                break
+
+    return StreamingResponse(
+        stream_wav(),
         media_type="audio/wav",
         headers={
             "Cache-Control": "no-store",
-            "X-TTS-Ms": str(tts_ms),
-            "X-TTS-Cached": "1" if cached else "0",
+            "X-Accel-Buffering": "no",
+            "X-TTS-Ms": str(first_tts_ms),
+            "X-TTS-Cached": "1" if first_cached else "0",
             "X-Voice-Id": v_id,
             "X-Voice-Rate": v_rate,
+            "X-Sample-Rate": str(sr),
         },
     )
 
@@ -3998,11 +4025,15 @@ def _read_voice_settings() -> dict[str, Any]:
     except (OSError, ValueError):
         d = {}
     pause_ms = int(d.get("pause_ms", round(float(d.get("pause_s", 1.6)) * 1000)))
+    clamped_pause_ms = max(500, min(5000, pause_ms))
+    pause_ms_short = int(d.get("pause_ms_short", 650))
     return {
         "sensitivity": max(1, min(5, int(d.get("sensitivity", 3)))),
-        "pause_ms": max(500, min(5000, pause_ms)),
+        "pause_ms": clamped_pause_ms,
+        "pause_ms_short": max(250, min(clamped_pause_ms, pause_ms_short)),
         "pause_s": round(float(d.get("pause_s", round(pause_ms / 1000.0, 2))), 2),
         "barge_in": bool(d.get("barge_in", True)),
+        "ack_tone": bool(d.get("ack_tone", True)),
         "rate": float(d.get("rate", 1.05)),
         "voice": str(d.get("voice", "")),
         "engine": str(d.get("engine", "kokoro")),
@@ -4032,7 +4063,9 @@ def _write_voice_settings(patch: dict[str, Any]) -> dict[str, Any]:
 class _VoiceSettingsPatch(BaseModel):
     sensitivity: int | None = Field(default=None, ge=1, le=5)
     pause_ms: int | None = Field(default=None, ge=500, le=5000)
+    pause_ms_short: int | None = Field(default=None, ge=250, le=2500)
     barge_in: bool | None = None
+    ack_tone: bool | None = None
     rate: float | None = Field(default=None, ge=0.5, le=2.0)
     voice: str | None = Field(default=None, max_length=80)
     engine: str | None = Field(default=None, max_length=32)
@@ -4831,8 +4864,82 @@ def _restore_persisted_local_model() -> None:
         logger.debug("Could not restore persisted local model", exc_info=True)
 
 
-if "pytest" not in sys.modules and not os.environ.get("PYTEST_CURRENT_TEST"):
+def _ollama_keep_alive() -> str:
+    """Configured Ollama residency window (default '30m')."""
+    raw = os.environ.get("HOWARD_KEEP_ALIVE", "30m").strip()
+    return raw or "30m"
+
+
+def _keepalive_enabled() -> bool:
+    """Whether local Ollama keep-alive residency + periodic warm pings are enabled (default on)."""
+    raw = os.environ.get("HOWARD_KEEP_ALIVE", "30m").strip().lower()
+    return raw not in {"0", "false", "off", "no", "none", "disabled"}
+
+
+def _ping_local_keepalive(model: str | None = None) -> bool:
+    """No-op Ollama residency ping (`prompt: ''`).
+
+    Loads or refreshes ``LOCAL_MODEL`` in memory without generating tokens and
+    without touching ``_OMNIROUTE_DOWN_UNTIL``, ``_BRAIN``, or ``_ROUTE``.
+    """
+    if not _keepalive_enabled():
+        return False
+    target = (model or LOCAL_MODEL or "").strip()
+    if not target:
+        return False
+    try:
+        r = httpx.post(
+            f"{LOCAL_URL}/api/generate",
+            json={
+                "model": target,
+                "prompt": "",
+                "stream": False,
+                "keep_alive": _ollama_keep_alive(),
+            },
+            timeout=httpx.Timeout(45.0, connect=1.5),
+        )
+        return r.status_code == 200
+    except Exception:
+        return False
+
+
+_KEEPALIVE_STARTED = False
+_KEEPALIVE_LOCK = threading.Lock()
+
+
+def start_local_keepalive_daemon() -> bool:
+    """Start a lightweight background thread that pings Ollama every ~75s while Howard runs."""
+    global _KEEPALIVE_STARTED
+    if not _keepalive_enabled():
+        return False
+    interval_s = _int_env("HOWARD_KEEP_ALIVE_PING_S", 75)
+    if interval_s <= 0:
+        return False
+    with _KEEPALIVE_LOCK:
+        if _KEEPALIVE_STARTED:
+            return False
+        _KEEPALIVE_STARTED = True
+
+    def _loop() -> None:
+        while True:
+            _ping_local_keepalive()
+            time.sleep(max(15, interval_s))
+
+    threading.Thread(
+        target=_loop,
+        name="howard-ollama-keepalive",
+        daemon=True,
+    ).start()
+    return True
+
+
+if (
+    __name__ != "__main__"
+    and "pytest" not in sys.modules
+    and not os.environ.get("PYTEST_CURRENT_TEST")
+):
     _restore_persisted_local_model()
+    start_local_keepalive_daemon()
 
 
 if __name__ == "__main__":  # quick self-check of the confirmation rules

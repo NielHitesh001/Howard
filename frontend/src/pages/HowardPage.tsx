@@ -2,16 +2,16 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type React from 'react';
 import { useNavigate } from 'react-router';
 import { Brain, ChevronDown, Crosshair, Eye, History, LayoutGrid, MessageSquarePlus, Mic, MicOff, Send, Settings2, Square, Trash2, X } from 'lucide-react';
-import { authHeaders, fetchHowardDiagnostics, synthesizeSpeech, transcribeAudio } from '../lib/api';
+import { authHeaders, fetchHowardDiagnostics, synthesizeSpeechStream, transcribeAudio } from '../lib/api';
 import { fetchHistory, hub, hudListening, logTurn } from '../lib/phone';
 import { drawSphere, fire, makeMesh } from '../lib/neuralSphere';
 import { createStarkCore, renderStarkCore } from '../lib/starkCore';
-import { awake, playOut } from '../lib/awake';
+import { awake, playAckEarcon, playOut } from '../lib/awake';
 import { isHindi, replyIn, replyLanguage } from '../lib/language';
-import { isBargeIn, isPastEcho, shouldBargeIn, STOP_WORDS } from '../lib/echo';
+import { isBargeIn, isPastEcho, isUnsafeBargeAffirmative, shouldBargeIn, STOP_WORDS } from '../lib/echo';
 import { afterReply, backoff, BANNER, isDown, type Refusal } from '../lib/refusal';
 import { checkNoAudio, checkOwnerPcm, ignoredNote, isIgnoredNote, type Verdict } from '../lib/voiceCheck';
-import { browserCutoffMs, createVadState, firstClause, oneAtATime, onlyEnglish, passesBrowserSensitivity, ringSlice, soundsFinished, stepVad, sttLanguage, toWav16k, updateVadFloor, whisperCutoffMs, type Ring } from '../lib/utterance';
+import { browserCutoffMs, consumeWavStream, createOrderedAudioQueue, createVadState, DEFAULT_PAUSE_MS_SHORT, drainCompleteSentences, firstClause, likelyIncomplete, oneAtATime, onlyEnglish, passesBrowserSensitivity, ringSlice, soundsFinished, stepVad, sttLanguage, toWav16k, updateVadFloor, whisperCutoffMs, type Ring, type StreamedAudioClip } from '../lib/utterance';
 import { shouldAutoStartMic, transcriptStandbyHint } from '../lib/handsFree';
 import { useSupporter } from '../lib/early';
 import { checkKey, saveKey } from '../lib/license';
@@ -98,8 +98,10 @@ export type Settings = {
   autoListen: boolean; // start listening automatically without pressing Space
   wakeWord: boolean;
   sensitivity: number; // 1 (noisy room) .. 5 (quiet room)
-  pauseMs: number; // silence that ends your sentence
+  pauseMs: number; // ceiling silence for incomplete / trailing clauses
+  pauseMsShort: number; // fast silence cutoff for complete utterances
   bargeIn: boolean; // talking while Howard speaks interrupts it
+  ackTone: boolean; // <110ms optical chime on utterance finalization
   look: Look;
   orb: 'stark' | 'neural' | 'classic'; // stark = holographic construct (default), neural = WebGL dust, classic = filament web
 };
@@ -121,7 +123,9 @@ const DEFAULTS: Settings = {
   wakeWord: false,
   sensitivity: 3,
   pauseMs: 1600,
+  pauseMsShort: DEFAULT_PAUSE_MS_SHORT,
   bargeIn: true,
+  ackTone: true,
   look: 'orb',
   orb: 'stark',
 };
@@ -273,11 +277,11 @@ async function* streamTokens(url: string, body: object, signal: AbortSignal, hea
   }
 }
 
-/** Howard's voice from the local server (deep neural voice + metallic effect). */
-async function howardSpeech(
+/** Howard's voice from the local server (streamed chunked RIFF WAV/PCM16). */
+async function howardSpeechStream(
   text: string,
   opts: { voice?: string; rate?: number; signal?: AbortSignal } = {},
-): Promise<Blob> {
+): Promise<Response> {
   const r = await fetch(hub() + '/v1/howard/speak', {
     method: 'POST',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
@@ -289,7 +293,7 @@ async function howardSpeech(
     signal: opts.signal,
   });
   if (!r.ok) throw new Error(`voice ${r.status}`);
-  return r.blob();
+  return r;
 }
 
 function syncVoiceSettings(s: Settings): void {
@@ -300,7 +304,9 @@ function syncVoiceSettings(s: Settings): void {
     body: JSON.stringify({
       sensitivity: s.sensitivity,
       pause_ms: s.pauseMs,
+      pause_ms_short: Math.min(s.pauseMs, s.pauseMsShort),
       barge_in: s.bargeIn,
+      ack_tone: s.ackTone,
       rate: s.rate,
       voice: s.kokoroVoice,
       engine: s.engine,
@@ -640,8 +646,8 @@ export function HowardPage() {
   const levelRef = useRef(0);
   // What the orb reacts to beyond the phase: effort and tools from the brain's
   // status frames, and one-off beats (performance.now() times).
-  const orbRef = useRef({ effort: 'easy' as Effort, tools: 0, wakeAt: -Infinity, doneAt: -Infinity, errorAt: -Infinity });
-  const orbBeat = useCallback((beat: 'wakeAt' | 'doneAt' | 'errorAt') => {
+  const orbRef = useRef({ effort: 'easy' as Effort, tools: 0, wakeAt: -Infinity, doneAt: -Infinity, errorAt: -Infinity, ackAt: -Infinity });
+  const orbBeat = useCallback((beat: 'wakeAt' | 'doneAt' | 'errorAt' | 'ackAt') => {
     orbRef.current[beat] = performance.now();
   }, []);
 
@@ -659,7 +665,10 @@ export function HowardPage() {
   const vadRef = useRef(createVadState());
 
   const abortRef = useRef<AbortController | null>(null);
+  const ttsQueueRef = useRef<{ cancel: () => void } | null>(null);
   const sourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const activeSourcesRef = useRef<Set<AudioBufferSourceNode>>(new Set());
+  const bargeSpeechStartAtRef = useRef(0);
   const historyRef = useRef<Array<{ role: string; content: string }>>([]);
   const replyRef = useRef(''); // the reply so far, kept if a new question cuts it off
   const runIdRef = useRef(0);
@@ -677,6 +686,7 @@ export function HowardPage() {
   };
   const netErrRef = useRef(0); // consecutive "network" errors from the recognizer
   const bargeRef = useRef<() => void>(() => {}); // stop speaking + listen (set below)
+  const lastBargeAtRef = useRef(0);
   const [awakeUntil, setAwakeUntil] = useState(0);
   const [heardLive, setHeardLive] = useState('');
 
@@ -691,7 +701,9 @@ export function HowardPage() {
       if (
         'sensitivity' in patch ||
         'pauseMs' in patch ||
+        'pauseMsShort' in patch ||
         'bargeIn' in patch ||
+        'ackTone' in patch ||
         'rate' in patch ||
         'kokoroVoice' in patch ||
         'engine' in patch
@@ -702,7 +714,31 @@ export function HowardPage() {
     });
 
   useEffect(() => {
-    syncVoiceSettings(settingsRef.current);
+    let hadLocalPauseShort = false;
+    try {
+      const saved = JSON.parse(localStorage.getItem('howard.settings') || '{}');
+      hadLocalPauseShort = typeof saved.pauseMsShort === 'number';
+    } catch {
+      /* ignore */
+    }
+    if (hadLocalPauseShort || typeof fetch !== 'function') {
+      syncVoiceSettings(settingsRef.current);
+      return;
+    }
+    void fetch(hub() + '/v1/howard/voice-settings', { headers: authHeaders() })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { pause_ms_short?: number } | null) => {
+        if (d && typeof d.pause_ms_short === 'number' && d.pause_ms_short !== settingsRef.current.pauseMsShort) {
+          setSettings((s) => {
+            const next = { ...s, pauseMsShort: d.pause_ms_short! };
+            settingsRef.current = next;
+            return next;
+          });
+        } else {
+          syncVoiceSettings(settingsRef.current);
+        }
+      })
+      .catch(() => syncVoiceSettings(settingsRef.current));
   }, []);
 
   const activeLocalTag = brain?.local_model || settings.localModel || 'qwen3.5:4b';
@@ -851,8 +887,9 @@ export function HowardPage() {
         isOwnerVoice(ring, speechFrom, ring.pos),
       ]).then(([{ text }, owner]) => {
         draft.resolved = true;
-        draft.finished = soundsFinished(text || '');
-        return { said: (text || '').trim(), owner };
+        const clean = (text || '').trim();
+        draft.finished = soundsFinished(clean) || (Boolean(clean) && !likelyIncomplete(clean));
+        return { said: clean, owner };
       }),
     };
     draft.heard.catch(() => undefined); // reported by finishUtterance, if it is used at all
@@ -870,9 +907,15 @@ export function HowardPage() {
       // Later on, only a clear repeat of what Howard said in the last 20 s is echo.
       return isPastEcho(heard, saidRef.current.filter((x) => Date.now() - x.at < 20000).map((x) => x.text));
     }
-    // After Howard stops, a short answer like "send"/"cancel" is the user,
-    // even though the draft read-back contains those words.
-    if (phaseRef.current === 'listening' && /^\s*(send|yes|yeah|ok|cancel|no|nope|haan|nahi|stop)\b/i.test(heard)) return false;
+    // After Howard stops naturally (not immediately after a barge-in cut), a short
+    // answer like "send"/"cancel" is the user, even though the draft read-back contains those words.
+    const justBarged = Date.now() - lastBargeAtRef.current < 1200;
+    if (
+      phaseRef.current === 'listening' &&
+      (!justBarged || /^\s*(cancel|no|nope|nahi|stop)\b/i.test(heard)) &&
+      /^\s*(send|yes|yeah|ok|cancel|no|nope|haan|nahi|stop)\b/i.test(heard)
+    )
+      return false;
     const reply: string[] = spokenRef.current.toLowerCase().match(/[a-z0-9']+/g) ?? [];
     const all: string[] = heard.toLowerCase().match(/[a-z0-9']+/g) ?? [];
     // Ignore little words ("the", "to", "it") that match any reply.
@@ -931,23 +974,43 @@ export function HowardPage() {
     let failed = false;
     let retryMs = 0;
     let timer: number | undefined;
+    let lastWaitMs = settingsRef.current.pauseMsShort;
     let uttFrom = -1; // where this sentence starts in the mic ring buffer
+    let uttStartedWhileSpeaking = false;
     const commit = () => {
       timer = undefined;
-      const said = stripEcho(`${final} ${interim}`.replace(/\s+/g, ' ').trim());
+      const rawSaid = `${final} ${interim}`.replace(/\s+/g, ' ').trim();
+      const said = stripEcho(rawSaid);
+      const startedDuringSpeech = uttStartedWhileSpeaking;
       final = '';
       interim = '';
+      uttStartedWhileSpeaking = false;
       setHeardLive('');
       const ring = pcmRef.current;
       const from = uttFrom;
       uttFrom = -1;
       if (!said || isEcho(said)) return;
+      if (
+        isUnsafeBargeAffirmative({
+          rawHeard: rawSaid,
+          strippedHeard: said,
+          startedWhileSpeaking: startedDuringSpeech,
+          msSinceBarge: Date.now() - lastBargeAtRef.current,
+          spokenPrompt: spokenRef.current,
+        })
+      ) {
+        setLog((l) => [
+          ...l,
+          { role: 'system', text: `Ignored ambiguous “${said}” during barge-in; say it again clearly to confirm.` },
+        ]);
+        return;
+      }
       // Short phrases ("yes", "send", "Howard") are checked too; only stop words
       // skip the check (stopping is harmless). Clips the server can't judge
       // (voice_id.MIN_SECONDS) pass there, except while a yes is pending.
       if (STOP_WORDS.test(said)) return heardRef.current(said);
       const clipEnd = ring
-        ? Math.max(from, ring.pos - ring.rate * Math.max(0, settingsRef.current.pauseMs / 1000 - 0.3))
+        ? Math.max(from, ring.pos - ring.rate * Math.max(0, lastWaitMs / 1000 - 0.3))
         : 0;
       if (
         ring &&
@@ -962,21 +1025,61 @@ export function HowardPage() {
         setLog((l) => [...l, { role: 'system', text: `Ignored “${said}” (below mic sensitivity).` }]);
         return;
       }
+      // Instant perceptual feedback (<10ms) the moment STT finalizes an utterance,
+      // before Voice ID or /v1/howard/reply/stream resolves (Task 6).
+      const wasActive = phaseRef.current === 'thinking' || phaseRef.current === 'speaking';
+      if (!wasActive) {
+        go('thinking');
+        orbBeat('ackAt');
+        orbBeat('wakeAt');
+        if (settingsRef.current.ackTone) playAckEarcon(ctxRef.current);
+      }
       // Only the owner's voice gets answered (a no-op until a voice is learned).
       // No mic audio for this sentence still asks the server (#81).
       const check =
         ring && from >= 0
           ? isOwnerVoice(ring, from, clipEnd)
           : checkNoAudio();
-      void check.then((v) =>
-        v.owner ? heardRef.current(said) : setLog((l) => [...l, { role: 'system', text: ignoredNote(said, v) }]),
-      );
+      void check.then((v) => {
+        if (v.owner) {
+          if (!wasActive) phaseRef.current = 'listening'; // let handleHeard know it wasn't mid-reply
+          heardRef.current(said);
+        } else {
+          setLog((l) => [...l, { role: 'system', text: ignoredNote(said, v) }]);
+          if (!wasActive) resumeRef.current();
+        }
+      });
+    };
+    r.onspeechstart = () => {
+      if (phaseRef.current !== 'speaking' || !settingsRef.current.bargeIn) return;
+      const micA = micAnalyserRef.current;
+      const outA = outAnalyserRef.current;
+      if (!micA) {
+        bargeRef.current();
+        return;
+      }
+      const sampleRms = (a: AnalyserNode | null) => {
+        if (!a) return 0;
+        const b = new Float32Array(a.fftSize);
+        a.getFloatTimeDomainData(b);
+        let sum = 0;
+        for (let i = 0; i < b.length; i++) sum += b[i] * b[i];
+        return Math.sqrt(sum / b.length);
+      };
+      const micRms = sampleRms(micA);
+      const outRms = sourceRef.current ? sampleRms(outA) : 0;
+      if (outRms < 0.008 || micRms > Math.max(0.03, outRms * 0.85)) {
+        bargeRef.current();
+      }
     };
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     r.onresult = (e: any) => {
       const ring = pcmRef.current;
       // results arrive ~1 s after you start talking: start the clip that much earlier
-      if (uttFrom < 0 && ring) uttFrom = Math.max(0, ring.pos - ring.rate);
+      if (uttFrom < 0) {
+        if (ring) uttFrom = Math.max(0, ring.pos - ring.rate);
+        uttStartedWhileSpeaking = phaseRef.current === 'speaking';
+      }
       interim = '';
       for (let i = e.resultIndex; i < e.results.length; i++) {
         const t = e.results[i][0].transcript;
@@ -988,6 +1091,7 @@ export function HowardPage() {
         final = '';
         interim = '';
         uttFrom = -1;
+        uttStartedWhileSpeaking = false;
         return;
       }
       netErrRef.current = 0;
@@ -996,9 +1100,29 @@ export function HowardPage() {
       // over it only counts while it is actually speaking. During "thinking"
       // a late result of the user's own question must not abort the reply.
       const p = phaseRef.current;
-      if (shouldBargeIn(p, live, spokenRef.current, settingsRef.current.bargeIn)) bargeRef.current();
+      if (shouldBargeIn(p, live, spokenRef.current, settingsRef.current.bargeIn)) {
+        bargeRef.current();
+        // A pure stop word ("stop", "wait") has finished its job once it silences Howard:
+        // reset the buffer immediately so words spoken 300ms later aren't glued onto "stop ...".
+        if (STOP_WORDS.test(live)) {
+          window.clearTimeout(timer);
+          timer = undefined;
+          final = '';
+          interim = '';
+          uttFrom = -1;
+          uttStartedWhileSpeaking = false;
+          setHeardLive('');
+          return;
+        }
+      }
       const lastIsFinal = !!e.results[e.results.length - 1]?.isFinal;
-      const waitMs = browserCutoffMs(settingsRef.current.pauseMs, live, lastIsFinal);
+      const waitMs = browserCutoffMs(
+        settingsRef.current.pauseMs,
+        live,
+        lastIsFinal,
+        settingsRef.current.pauseMsShort,
+      );
+      lastWaitMs = waitMs;
       window.clearTimeout(timer);
       timer = window.setTimeout(commit, waitMs);
     };
@@ -1057,24 +1181,86 @@ export function HowardPage() {
   resumeRef.current = resume;
 
   // ----------------------------------------------------------------- speaking
-  const playKokoro = useCallback(async (blob: Blob, runId: number) => {
+  const ensureAudioOut = useCallback(() => {
     const ctx = ctxRef.current ?? new AudioContext();
     ctxRef.current = ctx;
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => undefined);
+    }
     if (!outAnalyserRef.current) {
       const out = ctx.createAnalyser();
       out.fftSize = 1024;
       out.connect(ctx.destination);
       outAnalyserRef.current = out;
     }
+    return ctx;
+  }, []);
+
+  const playKokoro = useCallback(async (blob: Blob, runId: number) => {
+    const ctx = ensureAudioOut();
     const buf = await ctx.decodeAudioData(await blob.arrayBuffer());
     if (runId !== runIdRef.current) return;
     const src = ctx.createBufferSource();
     src.buffer = buf;
     src.connect(outAnalyserRef.current!);
     sourceRef.current = src;
-    await playOut(ctx, src);
-    if (sourceRef.current === src) sourceRef.current = null;
-  }, []);
+    activeSourcesRef.current.add(src);
+    try {
+      await playOut(ctx, src);
+    } finally {
+      activeSourcesRef.current.delete(src);
+      if (sourceRef.current === src) sourceRef.current = null;
+    }
+  }, [ensureAudioOut]);
+
+  const playStreamedClip = useCallback(async (clip: StreamedAudioClip, runId: number) => {
+    await clip.firstAudioReady;
+    if (runId !== runIdRef.current) return;
+    if (clip.fallbackBlob) {
+      await playKokoro(clip.fallbackBlob, runId);
+      return;
+    }
+    const ctx = ensureAudioOut();
+    let nextStart = 0;
+    let lastEndPromise: Promise<void> | null = null;
+    for (;;) {
+      const samples = await clip.readChunk();
+      if (!samples || runId !== runIdRef.current) break;
+      const buf = ctx.createBuffer(1, samples.length, clip.sampleRate);
+      buf.getChannelData(0).set(samples);
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.connect(outAnalyserRef.current!);
+      sourceRef.current = src;
+      activeSourcesRef.current.add(src);
+      const startAt = Math.max(ctx.currentTime + 0.008, nextStart);
+      nextStart = startAt + buf.duration;
+      lastEndPromise = new Promise<void>((resolve) => {
+        const timeoutMs = Math.max(400, Math.ceil((nextStart - ctx.currentTime) * 1000) + 1500);
+        const guard = window.setTimeout(() => {
+          activeSourcesRef.current.delete(src);
+          if (sourceRef.current === src) sourceRef.current = null;
+          resolve();
+        }, timeoutMs);
+        src.onended = () => {
+          window.clearTimeout(guard);
+          activeSourcesRef.current.delete(src);
+          if (sourceRef.current === src) sourceRef.current = null;
+          resolve();
+        };
+        try {
+          src.start(startAt);
+        } catch {
+          window.clearTimeout(guard);
+          activeSourcesRef.current.delete(src);
+          resolve();
+        }
+      });
+    }
+    if (lastEndPromise && runId === runIdRef.current) {
+      await lastEndPromise;
+    }
+  }, [ensureAudioOut, playKokoro]);
 
   const playBrowser = useCallback(
     (text: string, runId: number) =>
@@ -1100,6 +1286,8 @@ export function HowardPage() {
     orbRef.current.tools = 0;
     orbRef.current.effort = 'easy';
     markSpoke(); // keep filtering echo of the cut-off reply
+    ttsQueueRef.current?.cancel();
+    ttsQueueRef.current = null;
     abortRef.current?.abort();
     abortRef.current = null;
     // Drop the empty "thinking" reply line if it never got any text (e.g. stopped
@@ -1108,6 +1296,16 @@ export function HowardPage() {
       l.length && l[l.length - 1].role === 'howard' && !l[l.length - 1].text ? l.slice(0, -1) : l,
     );
     if (HAS_BROWSER_VOICE) speechSynthesis.cancel();
+    for (const src of activeSourcesRef.current) {
+      try {
+        src.onended = null;
+        src.stop();
+        src.disconnect();
+      } catch {
+        /* already stopped */
+      }
+    }
+    activeSourcesRef.current.clear();
     try {
       sourceRef.current?.stop();
     } catch {
@@ -1163,37 +1361,52 @@ export function HowardPage() {
       const messages = [{ role: 'system', content: systemPrompt(s) + language }, ...persona, ...historyRef.current.slice(-HISTORY_LIMIT)];
 
       // Sentences are voiced as soon as they complete, in order, so speech
-      // starts long before the whole reply has been generated.
-      let playing: Promise<void> = Promise.resolve();
+      // starts long before the whole reply has been generated, and each sentence
+      // itself streams audio chunks so playback starts on chunk 0.
       const engine = s.engine;
+      let firstSentenceReady = false;
+      const ttsQueue = createOrderedAudioQueue<StreamedAudioClip>({
+        isCancelled: () => runId !== runIdRef.current || abort.signal.aborted,
+        synthesize: async (clean, idx) => {
+          if (engine === 'browser') return null;
+          const isFirstTts = idx === 0 && !firstTtsClaimed;
+          if (isFirstTts) firstTtsClaimed = true;
+          const ttsT0 = isFirstTts ? performance.now() : 0;
+          const res = await (engine === 'kokoro'
+            ? synthesizeSpeechStream(clean, { voiceId: s.kokoroVoice, speed: s.rate, signal: abort.signal })
+            : howardSpeechStream(clean, { voice: s.kokoroVoice, rate: s.rate, signal: abort.signal })
+          ).catch(() => null);
+          if (!res) return null;
+          const clip = consumeWavStream(res);
+          void clip.firstAudioReady.then(() => {
+            if (isFirstTts && firstTtsMs === undefined && runId === runIdRef.current && !abort.signal.aborted) {
+              firstTtsMs = Math.round(performance.now() - ttsT0);
+              setLog((l) => {
+                const last = l[l.length - 1];
+                if (!last || last.role !== 'howard') return l;
+                return [...l.slice(0, -1), { ...last, ttsMs: firstTtsMs }];
+              });
+            }
+          });
+          await clip.firstAudioReady;
+          return clip;
+        },
+        afterSynthReady: async (clip) => {
+          if (clip) await clip.streamDone;
+        },
+        play: async (clip, clean) => {
+          if (runId !== runIdRef.current || abort.signal.aborted) return;
+          if (phaseRef.current !== 'speaking') go('speaking');
+          if (engine !== 'browser' && clip) await playStreamedClip(clip, runId);
+          else await playBrowser(clean, runId);
+        },
+      });
+      ttsQueueRef.current = ttsQueue;
       const speak = (sentence: string) => {
         const clean = cleanForSpeech(sentence, s.creator);
         if (!/[a-z0-9\u0900-\u097f]/i.test(clean)) return; // Hindi-only sentences are speech too
-        const isFirstTts = !firstTtsClaimed;
-        if (isFirstTts) firstTtsClaimed = true;
-        const ttsT0 = isFirstTts ? performance.now() : 0;
-        const audio =
-          engine === 'kokoro'
-            ? synthesizeSpeech(clean, { voiceId: s.kokoroVoice, speed: s.rate, signal: abort.signal }).catch(() => null)
-            : engine === 'howard'
-              ? howardSpeech(clean, { voice: s.kokoroVoice, rate: s.rate, signal: abort.signal }).catch(() => null)
-              : null;
-        playing = playing.then(async () => {
-          if (runId !== runIdRef.current) return;
-          const blob = await audio;
-          if (runId !== runIdRef.current) return;
-          if (isFirstTts && firstTtsMs === undefined) {
-            firstTtsMs = Math.round(performance.now() - ttsT0);
-            setLog((l) => {
-              const last = l[l.length - 1];
-              if (!last || last.role !== 'howard') return l;
-              return [...l.slice(0, -1), { ...last, ttsMs: firstTtsMs }];
-            });
-          }
-          if (phaseRef.current !== 'speaking') go('speaking');
-          if (engine !== 'browser' && blob) await playKokoro(blob, runId);
-          else await playBrowser(clean, runId);
-        });
+        firstSentenceReady = true;
+        ttsQueue.enqueue(clean);
       };
 
       const image = (visionRef.current && visionFrame.grab()) || null; // what the camera sees now
@@ -1224,12 +1437,10 @@ export function HowardPage() {
         spokenRef.current = shown;
         replyRef.current = cleanForSpeech(full);
         setLog((l) => [...l.slice(0, -1), { ...l[l.length - 1], role: 'howard', text: shown, ttftMs: firstTokenMs }]);
-        let m: RegExpMatchArray | null;
-        while ((m = pending.match(/^([\s\S]*?[.!?…।])(\s+)/))) {
-          speak(m[1]);
-          pending = pending.slice(m[0].length);
-        }
-        const clause = pending.length === full.length ? firstClause(pending) : ''; // nothing said yet
+        const drained = drainCompleteSentences(pending);
+        for (const sent of drained.sentences) speak(sent);
+        pending = drained.rest;
+        const clause = !firstSentenceReady ? firstClause(pending) : ''; // nothing said yet
         if (clause) {
           speak(clause);
           pending = pending.slice(clause.length);
@@ -1361,8 +1572,9 @@ export function HowardPage() {
           ];
         });
       }
-      speak(pending);
-      await playing;
+      if (pending.trim()) speak(pending);
+      await ttsQueue.drain();
+      if (ttsQueueRef.current === ttsQueue) ttsQueueRef.current = null;
       if (full && runId === runIdRef.current && firstTtsMs !== undefined) {
         setLog((l) => {
           const last = l[l.length - 1];
@@ -1399,32 +1611,53 @@ export function HowardPage() {
       abortRef.current = null;
       resume();
     },
-    [go, orbBeat, playBrowser, playKokoro, resume, say],
+    [go, orbBeat, playBrowser, playStreamedClip, resume, say],
   );
 
   /** Speak a server event (fired reminder, morning brief) without asking the model. */
   const announce = useCallback(
     async (text: string) => {
       const runId = ++runIdRef.current;
+      const abort = new AbortController();
+      abortRef.current = abort;
       const s = settingsRef.current;
       const shown = cleanForSpeech(text, s.creator);
       say({ role: 'howard', text: shown });
       spokenRef.current = shown;
       go('speaking');
-      for (const part of shown.match(/[^.!?…।]+[.!?…।]*\s*/g) || [shown]) {
-        if (runId !== runIdRef.current) return;
-        if (s.engine !== 'browser') {
-          const blob = await (s.engine === 'howard'
-            ? howardSpeech(part, { voice: s.kokoroVoice, rate: s.rate })
-            : synthesizeSpeech(part, { voiceId: s.kokoroVoice, speed: s.rate })).catch(() => null);
-          if (blob) await playKokoro(blob, runId);
+      const queue = createOrderedAudioQueue<StreamedAudioClip>({
+        isCancelled: () => runId !== runIdRef.current || abort.signal.aborted,
+        synthesize: async (part) => {
+          if (s.engine === 'browser') return null;
+          const res = await (s.engine === 'howard'
+            ? howardSpeechStream(part, { voice: s.kokoroVoice, rate: s.rate, signal: abort.signal })
+            : synthesizeSpeechStream(part, { voiceId: s.kokoroVoice, speed: s.rate, signal: abort.signal })
+          ).catch(() => null);
+          if (!res) return null;
+          const clip = consumeWavStream(res);
+          await clip.firstAudioReady;
+          return clip;
+        },
+        afterSynthReady: async (clip) => {
+          if (clip) await clip.streamDone;
+        },
+        play: async (clip, part) => {
+          if (runId !== runIdRef.current || abort.signal.aborted) return;
+          if (s.engine !== 'browser' && clip) await playStreamedClip(clip, runId);
           else await playBrowser(part, runId);
-        } else await playBrowser(part, runId);
+        },
+      });
+      for (const part of shown.match(/[^.!?…।]+[.!?…।]*\s*/g) || [shown]) {
+        queue.enqueue(part);
       }
+      ttsQueueRef.current = queue;
+      await queue.drain();
+      if (ttsQueueRef.current === queue) ttsQueueRef.current = null;
       markSpoke();
+      if (abortRef.current === abort) abortRef.current = null;
       if (runId === runIdRef.current) resume();
     },
-    [go, playBrowser, playKokoro, resume, say],
+    [go, playBrowser, playStreamedClip, resume, say],
   );
 
   // Reminders and the morning brief. While this page is listening it speaks
@@ -1496,12 +1729,16 @@ export function HowardPage() {
   );
   heardRef.current = (said) => void handleHeard(said);
   bargeRef.current = () => {
+    lastBargeAtRef.current = Date.now();
     interrupt();
     resume();
   };
 
   const finishUtterance = useCallback(async () => {
     go('thinking');
+    orbBeat('ackAt');
+    orbBeat('wakeAt');
+    if (settingsRef.current.ackTone) playAckEarcon(ctxRef.current);
     const draft = draftRef.current ?? transcribe();
     stopEars();
     if (!draft) return resume();
@@ -1760,14 +1997,30 @@ export function HowardPage() {
         if (v.speech) {
           // Write it down during the pause, not after it. Finished sentences answer
           // promptly; unfinished/in-flight drafts get an extended bounded ceiling.
-          const { pauseMs } = settingsRef.current;
+          const { pauseMs, pauseMsShort } = settingsRef.current;
           const quiet = step.quietMs;
           if (quiet > DRAFT_MS && !draftRef.current && !draftsRef.current.busy()) draftRef.current = transcribe();
-          const done = quiet > whisperCutoffMs(pauseMs, draftRef.current);
+          const done = quiet > whisperCutoffMs(pauseMs, draftRef.current, pauseMsShort);
           if (done || t - v.speechStart > MAX_UTTERANCE_MS) void finishUtterance();
         }
       } else if (p === 'listening' && micAnalyserRef.current) {
         updateVadFloor(vadRef.current, micLevel, settingsRef.current.sensitivity);
+      } else if (
+        p === 'speaking' &&
+        settingsRef.current.bargeIn &&
+        settingsRef.current.ears === 'whisper' &&
+        streamRef.current
+      ) {
+        const outLevel = outAnalyserRef.current && sourceRef.current ? rms(outAnalyserRef.current) : 0;
+        if (micLevel > Math.max(0.04, outLevel * 1.15)) {
+          if (!bargeSpeechStartAtRef.current) bargeSpeechStartAtRef.current = t;
+          else if (t - bargeSpeechStartAtRef.current >= 140) {
+            bargeSpeechStartAtRef.current = 0;
+            bargeRef.current();
+          }
+        } else {
+          bargeSpeechStartAtRef.current = 0;
+        }
       }
 
       // Browser voices expose no audio stream, so animate a synthetic level.
@@ -1826,6 +2079,8 @@ export function HowardPage() {
           level: lvl,
           accent: col,
           gold: '#d4a24c',
+          effort: orbRef.current.effort,
+          ackAgeMs: t - orbRef.current.ackAt,
         });
         lastT = t;
         return;
@@ -2574,8 +2829,20 @@ export function HowardPage() {
             </label>
 
             <label>
-              Pause before Howard answers <output>{(settings.pauseMs / 1000).toFixed(1)} s</output>
+              Pause ceiling (mid-sentence) <output>{(settings.pauseMs / 1000).toFixed(1)} s</output>
               <input type="range" min="800" max="3000" step="100" value={settings.pauseMs} onChange={(e) => update({ pauseMs: Number(e.target.value) })} />
+            </label>
+
+            <label>
+              Quick pause (complete phrase) <output>{Math.min(settings.pauseMs, settings.pauseMsShort)} ms</output>
+              <input
+                type="range"
+                min="350"
+                max="1500"
+                step="50"
+                value={Math.min(settings.pauseMs, settings.pauseMsShort)}
+                onChange={(e) => update({ pauseMsShort: Number(e.target.value) })}
+              />
             </label>
 
             <label className="jv-check">
@@ -2583,6 +2850,13 @@ export function HowardPage() {
                 <input type="checkbox" checked={settings.bargeIn} onChange={(e) => update({ bargeIn: e.target.checked })} />
               </Tip>
               <span>Interrupt Howard by talking over it (best with headphones)</span>
+            </label>
+
+            <label className="jv-check">
+              <Tip text="Play a subtle 95 ms optical chime the instant Howard finishes hearing your sentence.">
+                <input type="checkbox" checked={settings.ackTone} onChange={(e) => update({ ackTone: e.target.checked })} />
+              </Tip>
+              <span>Instant thinking chime when speech ends</span>
             </label>
 
             <label>

@@ -221,3 +221,98 @@ def test_contextvar_preserved_in_stream_pattern():
         return StreamingResponse(body())
 
     assert TestClient(app).post("/fixed").text == "True"
+
+
+def test_voice_settings_pause_ms_short_roundtrip(tmp_path, monkeypatch):
+    from howard.server import howard_brain
+
+    settings_file = tmp_path / "desktop.json"
+    monkeypatch.setattr(howard_brain, "_desktop_settings_file", lambda: settings_file)
+
+    defaults = howard_brain._read_voice_settings()
+    assert defaults["pause_ms"] == 1600
+    assert defaults["pause_ms_short"] == 650
+
+    updated = howard_brain._write_voice_settings({"pause_ms": 1800, "pause_ms_short": 600})
+    assert updated["pause_ms"] == 1800
+    assert updated["pause_ms_short"] == 600
+
+    # pause_ms remains the strict ceiling even if pause_ms_short exceeds pause_ms
+    capped = howard_brain._write_voice_settings({"pause_ms": 900, "pause_ms_short": 1400})
+    assert capped["pause_ms"] == 900
+    assert capped["pause_ms_short"] == 900
+
+
+def test_barge_in_abort_preserves_pending_draft_safely(monkeypatch):
+    """Aborting /reply/stream mid-confirmation does not auto-approve or corrupt _DRAFTS (Task 4)."""
+    import time
+    from howard.server import howard_brain
+
+    conv = "barge-test-conv"
+    howard_brain._DRAFTS.pop(conv, None)
+    howard_brain._DRAFTS[conv] = {
+        "ts": time.time(),
+        "to": "alice@gmail.com",
+        "subject": "Quarterly Risk Report",
+        "body": "Attached is the Q4 report.",
+    }
+    # Simulate user barging in mid-prompt (client aborts playback/fetch before saying yes/no):
+    # no request hits /reply yet, so the draft remains safely staged (not sent, not corrupted).
+    assert conv in howard_brain._DRAFTS
+    assert howard_brain._DRAFTS[conv]["to"] == "alice@gmail.com"
+
+    # Now user speaks a fresh unrelated command ("what time is it") instead of "yes" or "no":
+    # _approved must NOT send the email; it drops the unapproved draft and answers the new turn.
+    sent_calls = []
+    monkeypatch.setattr(howard_brain, "send_email", lambda *a, **kw: sent_calls.append((a, kw)))
+    out = "".join(
+        howard_brain.reply_stream(
+            conv,
+            [{"role": "user", "content": "what time is it"}],
+            local_only=True,
+        )
+    )
+    assert sent_calls == []
+    assert conv not in howard_brain._DRAFTS
+    assert any(ch.isdigit() for ch in out)
+
+
+def test_ollama_keepalive_ping_is_configurable_and_isolated_from_route_state(monkeypatch):
+    """Keep-alive ping refreshes Ollama residency without touching _OMNIROUTE_DOWN_UNTIL or _ROUTE (Task 5)."""
+    from howard.server import howard_brain
+
+    calls = []
+
+    class FakeResp:
+        status_code = 200
+
+    def fake_post(url, json=None, timeout=None):
+        calls.append((url, json))
+        return FakeResp()
+
+    monkeypatch.setattr(howard_brain.httpx, "post", fake_post)
+    saved_down = howard_brain._OMNIROUTE_DOWN_UNTIL
+    saved_route = dict(howard_brain._ROUTE)
+    saved_brain = dict(howard_brain._BRAIN)
+
+    # Default on -> 30m keep_alive in both _local_payload and _ping_local_keepalive
+    monkeypatch.delenv("HOWARD_KEEP_ALIVE", raising=False)
+    payload = howard_brain._local_payload([{"role": "user", "content": "hi"}], stream=True)
+    assert payload["keep_alive"] == "30m"
+    assert howard_brain._ping_local_keepalive("qwen3.5:4b") is True
+    assert calls[-1][0].endswith("/api/generate")
+    assert calls[-1][1] == {
+        "model": "qwen3.5:4b",
+        "prompt": "",
+        "stream": False,
+        "keep_alive": "30m",
+    }
+    assert howard_brain._OMNIROUTE_DOWN_UNTIL == saved_down
+    assert howard_brain._ROUTE == saved_route
+    assert howard_brain._BRAIN == saved_brain
+
+    # Opt-out via HOWARD_KEEP_ALIVE=0 -> disabled cleanly
+    monkeypatch.setenv("HOWARD_KEEP_ALIVE", "0")
+    payload_off = howard_brain._local_payload([{"role": "user", "content": "hi"}], stream=True)
+    assert "keep_alive" not in payload_off
+    assert howard_brain._ping_local_keepalive("qwen3.5:4b") is False
