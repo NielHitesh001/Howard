@@ -275,3 +275,44 @@ def test_barge_in_abort_preserves_pending_draft_safely(monkeypatch):
     assert sent_calls == []
     assert conv not in howard_brain._DRAFTS
     assert any(ch.isdigit() for ch in out)
+
+
+def test_ollama_keepalive_ping_is_configurable_and_isolated_from_route_state(monkeypatch):
+    """Keep-alive ping refreshes Ollama residency without touching _OMNIROUTE_DOWN_UNTIL or _ROUTE (Task 5)."""
+    from howard.server import howard_brain
+
+    calls = []
+
+    class FakeResp:
+        status_code = 200
+
+    def fake_post(url, json=None, timeout=None):
+        calls.append((url, json))
+        return FakeResp()
+
+    monkeypatch.setattr(howard_brain.httpx, "post", fake_post)
+    saved_down = howard_brain._OMNIROUTE_DOWN_UNTIL
+    saved_route = dict(howard_brain._ROUTE)
+    saved_brain = dict(howard_brain._BRAIN)
+
+    # Default on -> 30m keep_alive in both _local_payload and _ping_local_keepalive
+    monkeypatch.delenv("HOWARD_KEEP_ALIVE", raising=False)
+    payload = howard_brain._local_payload([{"role": "user", "content": "hi"}], stream=True)
+    assert payload["keep_alive"] == "30m"
+    assert howard_brain._ping_local_keepalive("qwen3.5:4b") is True
+    assert calls[-1][0].endswith("/api/generate")
+    assert calls[-1][1] == {
+        "model": "qwen3.5:4b",
+        "prompt": "",
+        "stream": False,
+        "keep_alive": "30m",
+    }
+    assert howard_brain._OMNIROUTE_DOWN_UNTIL == saved_down
+    assert howard_brain._ROUTE == saved_route
+    assert howard_brain._BRAIN == saved_brain
+
+    # Opt-out via HOWARD_KEEP_ALIVE=0 -> disabled cleanly
+    monkeypatch.setenv("HOWARD_KEEP_ALIVE", "0")
+    payload_off = howard_brain._local_payload([{"role": "user", "content": "hi"}], stream=True)
+    assert "keep_alive" not in payload_off
+    assert howard_brain._ping_local_keepalive("qwen3.5:4b") is False

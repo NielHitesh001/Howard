@@ -300,6 +300,13 @@ def set_active_local_model(
         os.environ["OMNIROUTE_LOCAL_FALLBACK"] = chosen
     if persist:
         _write_voice_settings({"local_model": chosen})
+    if "pytest" not in sys.modules and _keepalive_enabled():
+        threading.Thread(
+            target=_ping_local_keepalive,
+            args=(chosen,),
+            name="howard-ollama-preload",
+            daemon=True,
+        ).start()
     return {
         "ok": True,
         "active": chosen,
@@ -1248,7 +1255,6 @@ def _local_payload(
         "model": LOCAL_MODEL,
         "messages": norm_messages,
         "stream": stream,
-        "keep_alive": os.environ.get("HOWARD_KEEP_ALIVE", "30m"),
         # Qwen3.5 spends 2-4s+ thinking silently unless think=False;
         # native /api/chat also honors num_ctx and num_predict.
         "think": False,
@@ -1258,6 +1264,8 @@ def _local_payload(
             "num_predict": _int_env("HOWARD_LOCAL_MAX_TOKENS", 180),
         },
     }
+    if _keepalive_enabled():
+        payload["keep_alive"] = _ollama_keep_alive()
     if tools:
         payload["tools"] = tools
     return payload
@@ -4854,8 +4862,82 @@ def _restore_persisted_local_model() -> None:
         logger.debug("Could not restore persisted local model", exc_info=True)
 
 
-if "pytest" not in sys.modules and not os.environ.get("PYTEST_CURRENT_TEST"):
+def _ollama_keep_alive() -> str:
+    """Configured Ollama residency window (default '30m')."""
+    raw = os.environ.get("HOWARD_KEEP_ALIVE", "30m").strip()
+    return raw or "30m"
+
+
+def _keepalive_enabled() -> bool:
+    """Whether local Ollama keep-alive residency + periodic warm pings are enabled (default on)."""
+    raw = os.environ.get("HOWARD_KEEP_ALIVE", "30m").strip().lower()
+    return raw not in {"0", "false", "off", "no", "none", "disabled"}
+
+
+def _ping_local_keepalive(model: str | None = None) -> bool:
+    """No-op Ollama residency ping (`prompt: ''`).
+
+    Loads or refreshes ``LOCAL_MODEL`` in memory without generating tokens and
+    without touching ``_OMNIROUTE_DOWN_UNTIL``, ``_BRAIN``, or ``_ROUTE``.
+    """
+    if not _keepalive_enabled():
+        return False
+    target = (model or LOCAL_MODEL or "").strip()
+    if not target:
+        return False
+    try:
+        r = httpx.post(
+            f"{LOCAL_URL}/api/generate",
+            json={
+                "model": target,
+                "prompt": "",
+                "stream": False,
+                "keep_alive": _ollama_keep_alive(),
+            },
+            timeout=httpx.Timeout(45.0, connect=1.5),
+        )
+        return r.status_code == 200
+    except Exception:
+        return False
+
+
+_KEEPALIVE_STARTED = False
+_KEEPALIVE_LOCK = threading.Lock()
+
+
+def start_local_keepalive_daemon() -> bool:
+    """Start a lightweight background thread that pings Ollama every ~75s while Howard runs."""
+    global _KEEPALIVE_STARTED
+    if not _keepalive_enabled():
+        return False
+    interval_s = _int_env("HOWARD_KEEP_ALIVE_PING_S", 75)
+    if interval_s <= 0:
+        return False
+    with _KEEPALIVE_LOCK:
+        if _KEEPALIVE_STARTED:
+            return False
+        _KEEPALIVE_STARTED = True
+
+    def _loop() -> None:
+        while True:
+            _ping_local_keepalive()
+            time.sleep(max(15, interval_s))
+
+    threading.Thread(
+        target=_loop,
+        name="howard-ollama-keepalive",
+        daemon=True,
+    ).start()
+    return True
+
+
+if (
+    __name__ != "__main__"
+    and "pytest" not in sys.modules
+    and not os.environ.get("PYTEST_CURRENT_TEST")
+):
     _restore_persisted_local_model()
+    start_local_keepalive_daemon()
 
 
 if __name__ == "__main__":  # quick self-check of the confirmation rules
