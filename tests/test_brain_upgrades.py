@@ -241,3 +241,37 @@ def test_voice_settings_pause_ms_short_roundtrip(tmp_path, monkeypatch):
     capped = howard_brain._write_voice_settings({"pause_ms": 900, "pause_ms_short": 1400})
     assert capped["pause_ms"] == 900
     assert capped["pause_ms_short"] == 900
+
+
+def test_barge_in_abort_preserves_pending_draft_safely(monkeypatch):
+    """Aborting /reply/stream mid-confirmation does not auto-approve or corrupt _DRAFTS (Task 4)."""
+    import time
+    from howard.server import howard_brain
+
+    conv = "barge-test-conv"
+    howard_brain._DRAFTS.pop(conv, None)
+    howard_brain._DRAFTS[conv] = {
+        "ts": time.time(),
+        "to": "alice@gmail.com",
+        "subject": "Quarterly Risk Report",
+        "body": "Attached is the Q4 report.",
+    }
+    # Simulate user barging in mid-prompt (client aborts playback/fetch before saying yes/no):
+    # no request hits /reply yet, so the draft remains safely staged (not sent, not corrupted).
+    assert conv in howard_brain._DRAFTS
+    assert howard_brain._DRAFTS[conv]["to"] == "alice@gmail.com"
+
+    # Now user speaks a fresh unrelated command ("what time is it") instead of "yes" or "no":
+    # _approved must NOT send the email; it drops the unapproved draft and answers the new turn.
+    sent_calls = []
+    monkeypatch.setattr(howard_brain, "send_email", lambda *a, **kw: sent_calls.append((a, kw)))
+    out = "".join(
+        howard_brain.reply_stream(
+            conv,
+            [{"role": "user", "content": "what time is it"}],
+            local_only=True,
+        )
+    )
+    assert sent_calls == []
+    assert conv not in howard_brain._DRAFTS
+    assert any(ch.isdigit() for ch in out)

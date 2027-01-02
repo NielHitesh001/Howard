@@ -8,7 +8,7 @@ import { drawSphere, fire, makeMesh } from '../lib/neuralSphere';
 import { createStarkCore, renderStarkCore } from '../lib/starkCore';
 import { awake, playOut } from '../lib/awake';
 import { isHindi, replyIn, replyLanguage } from '../lib/language';
-import { isBargeIn, isPastEcho, shouldBargeIn, STOP_WORDS } from '../lib/echo';
+import { isBargeIn, isPastEcho, isUnsafeBargeAffirmative, shouldBargeIn, STOP_WORDS } from '../lib/echo';
 import { afterReply, backoff, BANNER, isDown, type Refusal } from '../lib/refusal';
 import { checkNoAudio, checkOwnerPcm, ignoredNote, isIgnoredNote, type Verdict } from '../lib/voiceCheck';
 import { browserCutoffMs, consumeWavStream, createOrderedAudioQueue, createVadState, DEFAULT_PAUSE_MS_SHORT, drainCompleteSentences, firstClause, likelyIncomplete, oneAtATime, onlyEnglish, passesBrowserSensitivity, ringSlice, soundsFinished, stepVad, sttLanguage, toWav16k, updateVadFloor, whisperCutoffMs, type Ring, type StreamedAudioClip } from '../lib/utterance';
@@ -662,8 +662,10 @@ export function HowardPage() {
   const vadRef = useRef(createVadState());
 
   const abortRef = useRef<AbortController | null>(null);
+  const ttsQueueRef = useRef<{ cancel: () => void } | null>(null);
   const sourceRef = useRef<AudioBufferSourceNode | null>(null);
   const activeSourcesRef = useRef<Set<AudioBufferSourceNode>>(new Set());
+  const bargeSpeechStartAtRef = useRef(0);
   const historyRef = useRef<Array<{ role: string; content: string }>>([]);
   const replyRef = useRef(''); // the reply so far, kept if a new question cuts it off
   const runIdRef = useRef(0);
@@ -681,6 +683,7 @@ export function HowardPage() {
   };
   const netErrRef = useRef(0); // consecutive "network" errors from the recognizer
   const bargeRef = useRef<() => void>(() => {}); // stop speaking + listen (set below)
+  const lastBargeAtRef = useRef(0);
   const [awakeUntil, setAwakeUntil] = useState(0);
   const [heardLive, setHeardLive] = useState('');
 
@@ -900,9 +903,15 @@ export function HowardPage() {
       // Later on, only a clear repeat of what Howard said in the last 20 s is echo.
       return isPastEcho(heard, saidRef.current.filter((x) => Date.now() - x.at < 20000).map((x) => x.text));
     }
-    // After Howard stops, a short answer like "send"/"cancel" is the user,
-    // even though the draft read-back contains those words.
-    if (phaseRef.current === 'listening' && /^\s*(send|yes|yeah|ok|cancel|no|nope|haan|nahi|stop)\b/i.test(heard)) return false;
+    // After Howard stops naturally (not immediately after a barge-in cut), a short
+    // answer like "send"/"cancel" is the user, even though the draft read-back contains those words.
+    const justBarged = Date.now() - lastBargeAtRef.current < 1200;
+    if (
+      phaseRef.current === 'listening' &&
+      (!justBarged || /^\s*(cancel|no|nope|nahi|stop)\b/i.test(heard)) &&
+      /^\s*(send|yes|yeah|ok|cancel|no|nope|haan|nahi|stop)\b/i.test(heard)
+    )
+      return false;
     const reply: string[] = spokenRef.current.toLowerCase().match(/[a-z0-9']+/g) ?? [];
     const all: string[] = heard.toLowerCase().match(/[a-z0-9']+/g) ?? [];
     // Ignore little words ("the", "to", "it") that match any reply.
@@ -963,16 +972,35 @@ export function HowardPage() {
     let timer: number | undefined;
     let lastWaitMs = settingsRef.current.pauseMsShort;
     let uttFrom = -1; // where this sentence starts in the mic ring buffer
+    let uttStartedWhileSpeaking = false;
     const commit = () => {
       timer = undefined;
-      const said = stripEcho(`${final} ${interim}`.replace(/\s+/g, ' ').trim());
+      const rawSaid = `${final} ${interim}`.replace(/\s+/g, ' ').trim();
+      const said = stripEcho(rawSaid);
+      const startedDuringSpeech = uttStartedWhileSpeaking;
       final = '';
       interim = '';
+      uttStartedWhileSpeaking = false;
       setHeardLive('');
       const ring = pcmRef.current;
       const from = uttFrom;
       uttFrom = -1;
       if (!said || isEcho(said)) return;
+      if (
+        isUnsafeBargeAffirmative({
+          rawHeard: rawSaid,
+          strippedHeard: said,
+          startedWhileSpeaking: startedDuringSpeech,
+          msSinceBarge: Date.now() - lastBargeAtRef.current,
+          spokenPrompt: spokenRef.current,
+        })
+      ) {
+        setLog((l) => [
+          ...l,
+          { role: 'system', text: `Ignored ambiguous “${said}” during barge-in; say it again clearly to confirm.` },
+        ]);
+        return;
+      }
       // Short phrases ("yes", "send", "Howard") are checked too; only stop words
       // skip the check (stopping is harmless). Clips the server can't judge
       // (voice_id.MIN_SECONDS) pass there, except while a yes is pending.
@@ -1003,11 +1031,36 @@ export function HowardPage() {
         v.owner ? heardRef.current(said) : setLog((l) => [...l, { role: 'system', text: ignoredNote(said, v) }]),
       );
     };
+    r.onspeechstart = () => {
+      if (phaseRef.current !== 'speaking' || !settingsRef.current.bargeIn) return;
+      const micA = micAnalyserRef.current;
+      const outA = outAnalyserRef.current;
+      if (!micA) {
+        bargeRef.current();
+        return;
+      }
+      const sampleRms = (a: AnalyserNode | null) => {
+        if (!a) return 0;
+        const b = new Float32Array(a.fftSize);
+        a.getFloatTimeDomainData(b);
+        let sum = 0;
+        for (let i = 0; i < b.length; i++) sum += b[i] * b[i];
+        return Math.sqrt(sum / b.length);
+      };
+      const micRms = sampleRms(micA);
+      const outRms = sourceRef.current ? sampleRms(outA) : 0;
+      if (outRms < 0.008 || micRms > Math.max(0.03, outRms * 0.85)) {
+        bargeRef.current();
+      }
+    };
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     r.onresult = (e: any) => {
       const ring = pcmRef.current;
       // results arrive ~1 s after you start talking: start the clip that much earlier
-      if (uttFrom < 0 && ring) uttFrom = Math.max(0, ring.pos - ring.rate);
+      if (uttFrom < 0) {
+        if (ring) uttFrom = Math.max(0, ring.pos - ring.rate);
+        uttStartedWhileSpeaking = phaseRef.current === 'speaking';
+      }
       interim = '';
       for (let i = e.resultIndex; i < e.results.length; i++) {
         const t = e.results[i][0].transcript;
@@ -1019,6 +1072,7 @@ export function HowardPage() {
         final = '';
         interim = '';
         uttFrom = -1;
+        uttStartedWhileSpeaking = false;
         return;
       }
       netErrRef.current = 0;
@@ -1027,7 +1081,21 @@ export function HowardPage() {
       // over it only counts while it is actually speaking. During "thinking"
       // a late result of the user's own question must not abort the reply.
       const p = phaseRef.current;
-      if (shouldBargeIn(p, live, spokenRef.current, settingsRef.current.bargeIn)) bargeRef.current();
+      if (shouldBargeIn(p, live, spokenRef.current, settingsRef.current.bargeIn)) {
+        bargeRef.current();
+        // A pure stop word ("stop", "wait") has finished its job once it silences Howard:
+        // reset the buffer immediately so words spoken 300ms later aren't glued onto "stop ...".
+        if (STOP_WORDS.test(live)) {
+          window.clearTimeout(timer);
+          timer = undefined;
+          final = '';
+          interim = '';
+          uttFrom = -1;
+          uttStartedWhileSpeaking = false;
+          setHeardLive('');
+          return;
+        }
+      }
       const lastIsFinal = !!e.results[e.results.length - 1]?.isFinal;
       const waitMs = browserCutoffMs(
         settingsRef.current.pauseMs,
@@ -1199,6 +1267,8 @@ export function HowardPage() {
     orbRef.current.tools = 0;
     orbRef.current.effort = 'easy';
     markSpoke(); // keep filtering echo of the cut-off reply
+    ttsQueueRef.current?.cancel();
+    ttsQueueRef.current = null;
     abortRef.current?.abort();
     abortRef.current = null;
     // Drop the empty "thinking" reply line if it never got any text (e.g. stopped
@@ -1312,6 +1382,7 @@ export function HowardPage() {
           else await playBrowser(clean, runId);
         },
       });
+      ttsQueueRef.current = ttsQueue;
       const speak = (sentence: string) => {
         const clean = cleanForSpeech(sentence, s.creator);
         if (!/[a-z0-9\u0900-\u097f]/i.test(clean)) return; // Hindi-only sentences are speech too
@@ -1484,6 +1555,7 @@ export function HowardPage() {
       }
       if (pending.trim()) speak(pending);
       await ttsQueue.drain();
+      if (ttsQueueRef.current === ttsQueue) ttsQueueRef.current = null;
       if (full && runId === runIdRef.current && firstTtsMs !== undefined) {
         setLog((l) => {
           const last = l[l.length - 1];
@@ -1559,7 +1631,9 @@ export function HowardPage() {
       for (const part of shown.match(/[^.!?…।]+[.!?…।]*\s*/g) || [shown]) {
         queue.enqueue(part);
       }
+      ttsQueueRef.current = queue;
       await queue.drain();
+      if (ttsQueueRef.current === queue) ttsQueueRef.current = null;
       markSpoke();
       if (abortRef.current === abort) abortRef.current = null;
       if (runId === runIdRef.current) resume();
@@ -1636,6 +1710,7 @@ export function HowardPage() {
   );
   heardRef.current = (said) => void handleHeard(said);
   bargeRef.current = () => {
+    lastBargeAtRef.current = Date.now();
     interrupt();
     resume();
   };
@@ -1908,6 +1983,22 @@ export function HowardPage() {
         }
       } else if (p === 'listening' && micAnalyserRef.current) {
         updateVadFloor(vadRef.current, micLevel, settingsRef.current.sensitivity);
+      } else if (
+        p === 'speaking' &&
+        settingsRef.current.bargeIn &&
+        settingsRef.current.ears === 'whisper' &&
+        streamRef.current
+      ) {
+        const outLevel = outAnalyserRef.current && sourceRef.current ? rms(outAnalyserRef.current) : 0;
+        if (micLevel > Math.max(0.04, outLevel * 1.15)) {
+          if (!bargeSpeechStartAtRef.current) bargeSpeechStartAtRef.current = t;
+          else if (t - bargeSpeechStartAtRef.current >= 140) {
+            bargeSpeechStartAtRef.current = 0;
+            bargeRef.current();
+          }
+        } else {
+          bargeSpeechStartAtRef.current = 0;
+        }
       }
 
       // Browser voices expose no audio stream, so animate a synthetic level.

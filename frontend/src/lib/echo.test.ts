@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isBargeIn, isPastEcho, shouldBargeIn, tooShortToJudge } from './echo';
+import { isBargeIn, isPastEcho, isUnsafeBargeAffirmative, shouldBargeIn, tooShortToJudge } from './echo';
 
 const SAID = [
   'I started a change to add a restart button in the desktop app and the browser.',
@@ -61,5 +61,80 @@ describe('tooShortToJudge', () => {
   });
   it('still checks the voice of real sentences', () => {
     for (const s of ['I said yes.', 'close the calculator', 'send it to Ravi']) expect(tooShortToJudge(s)).toBe(false);
+  });
+});
+
+describe('mid-sentence barge-in & playback queue cancellation (Task 4)', () => {
+  const MULTI_SENTENCE =
+    'An operating system kernel manages hardware resources. The scheduler picks which process runs next. Virtual memory extends physical RAM.';
+
+  it('triggers within a single 2-word recognition event cycle when bargeIn=true', () => {
+    expect(shouldBargeIn('speaking', 'what time', MULTI_SENTENCE, true)).toBe(true);
+    expect(shouldBargeIn('speaking', 'open notes', MULTI_SENTENCE, true)).toBe(true);
+    expect(shouldBargeIn('speaking', 'no cancel', MULTI_SENTENCE, true)).toBe(true);
+    expect(shouldBargeIn('speaking', 'hey howard', MULTI_SENTENCE, true)).toBe(true);
+  });
+
+  it('never interrupts when bargeIn=false, even on stop words or new commands', () => {
+    expect(shouldBargeIn('speaking', 'open notes', MULTI_SENTENCE, false)).toBe(false);
+    expect(shouldBargeIn('speaking', 'stop', MULTI_SENTENCE, false)).toBe(false);
+  });
+
+  it('blocks echo-carved or mid-speech overlapping bare affirmatives from approving pending drafts', () => {
+    const DRAFT_PROMPT =
+      "Here's the draft to bob@gmail.com. Subject: Test. Say send to send it, or cancel to discard it.";
+
+    // Open-speaker echo "to send it send" stripped down to bare "send" -> MUST BLOCK
+    expect(
+      isUnsafeBargeAffirmative({
+        rawHeard: 'to send it send',
+        strippedHeard: 'send',
+        startedWhileSpeaking: true,
+        msSinceBarge: 200,
+        spokenPrompt: DRAFT_PROMPT,
+      }),
+    ).toBe(true);
+
+    // Bare "send" captured while Howard is still saying "...Say send to send it..." -> MUST BLOCK
+    expect(
+      isUnsafeBargeAffirmative({
+        rawHeard: 'send',
+        strippedHeard: 'send',
+        startedWhileSpeaking: true,
+        msSinceBarge: 450,
+        spokenPrompt: DRAFT_PROMPT,
+      }),
+    ).toBe(true);
+
+    // Clean "send" or "yes" spoken AFTER Howard finished asking (not during speech, no recent barge) -> ALLOWED
+    expect(
+      isUnsafeBargeAffirmative({
+        rawHeard: 'send',
+        strippedHeard: 'send',
+        startedWhileSpeaking: false,
+        msSinceBarge: 5000,
+        spokenPrompt: DRAFT_PROMPT,
+      }),
+    ).toBe(false);
+
+    // "cancel" / "no" or fresh command during barge-in -> NEVER BLOCKED (fail-safe)
+    expect(
+      isUnsafeBargeAffirmative({
+        rawHeard: 'to send it cancel',
+        strippedHeard: 'cancel',
+        startedWhileSpeaking: true,
+        msSinceBarge: 100,
+        spokenPrompt: DRAFT_PROMPT,
+      }),
+    ).toBe(false);
+    expect(
+      isUnsafeBargeAffirmative({
+        rawHeard: 'what time is it',
+        strippedHeard: 'what time is it',
+        startedWhileSpeaking: true,
+        msSinceBarge: 100,
+        spokenPrompt: DRAFT_PROMPT,
+      }),
+    ).toBe(false);
   });
 });

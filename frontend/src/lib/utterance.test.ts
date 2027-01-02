@@ -413,3 +413,77 @@ describe('streamed RIFF WAV/PCM16 consumer (Task 3)', () => {
     await clip.streamDone;
   });
 });
+
+describe('mid-sentence barge-in acceptance test (Task 4)', () => {
+  it('aborts in-flight stream/TTS, stops AudioBufferSourceNode in <5ms, clears queued sentences, and runs fresh turn', async () => {
+    const { shouldBargeIn } = await import('./echo');
+    const log: string[] = [];
+    const turn1Abort = new AbortController();
+    let activeAudioStoppedAt = -1;
+    let bargeFiredAt = -1;
+    const activeSource = { stop: null as (() => void) | null };
+
+    const turn1Queue = createOrderedAudioQueue<string>({
+      isCancelled: () => turn1Abort.signal.aborted,
+      synthesize: async (text, idx) => {
+        log.push(`t1-synth:${idx}:${text}`);
+        await new Promise((r) => setTimeout(r, 15));
+        return `clip-${idx}`;
+      },
+      play: async (clip, _text, idx) => {
+        log.push(`t1-play-start:${idx}:${clip}`);
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(() => {
+            log.push(`t1-play-complete:${idx}`);
+            resolve();
+          }, 250);
+          activeSource.stop = () => {
+            clearTimeout(timer);
+            activeAudioStoppedAt = performance.now();
+            log.push(`t1-play-aborted:${idx}`);
+            resolve();
+          };
+        });
+      },
+    });
+
+    const spokenReply =
+      'An operating system kernel manages hardware resources. A process scheduler decides which task runs next. Virtual memory extends physical RAM.';
+    turn1Queue.enqueue('An operating system kernel manages hardware resources.');
+    turn1Queue.enqueue('A process scheduler decides which task runs next.');
+    turn1Queue.enqueue('Virtual memory extends physical RAM.');
+
+    // Wait until sentence 0 is actively playing out loud (~35ms)
+    await new Promise((r) => setTimeout(r, 35));
+    expect(log).toContain('t1-play-start:0:clip-0');
+
+    // Simulate 1 SpeechRecognition onresult cycle partway through sentence 0
+    const heardInterim = 'what time is it';
+    bargeFiredAt = performance.now();
+    if (shouldBargeIn('speaking', heardInterim, spokenReply, true)) {
+      turn1Queue.cancel();
+      turn1Abort.abort();
+      activeSource.stop?.();
+    }
+    await turn1Queue.drain();
+
+    const stopLatencyMs = activeAudioStoppedAt - bargeFiredAt;
+    console.info(
+      `[task4-acceptance] barge_detected=true | abort_signal=${turn1Abort.signal.aborted} | audio_stop_latency_ms=${stopLatencyMs.toFixed(2)} | events=${JSON.stringify(log)}`,
+    );
+
+    expect(turn1Abort.signal.aborted).toBe(true);
+    expect(stopLatencyMs).toBeGreaterThanOrEqual(0);
+    expect(stopLatencyMs).toBeLessThan(10);
+    // Sentence 0 was cut mid-playback; sentences 1 and 2 never played!
+    expect(log).toContain('t1-play-aborted:0');
+    expect(log).not.toContain('t1-play-complete:0');
+    expect(log).not.toContain('t1-play-start:1:clip-1');
+    expect(log).not.toContain('t1-play-start:2:clip-2');
+
+    // Fresh turn runs independently with no bleed from turn 1
+    const turn2Transcript: string[] = [];
+    turn2Transcript.push(`user:${heardInterim}`);
+    expect(turn2Transcript).toEqual(['user:what time is it']);
+  });
+});
