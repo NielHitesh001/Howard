@@ -411,6 +411,29 @@ export interface TtsHealth {
   reason?: string;
 }
 
+export async function synthesizeSpeechStream(
+  text: string,
+  opts: { voiceId?: string; speed?: number; signal?: AbortSignal } = {},
+): Promise<Response> {
+  const res = await apiFetch(`/v1/speech/synthesize?stream=1`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text, voice_id: opts.voiceId, speed: opts.speed }),
+    signal: opts.signal,
+  });
+  if (!res.ok) {
+    let detail = '';
+    try {
+      const body = await res.json();
+      detail = typeof body.detail === 'string' ? body.detail : '';
+    } catch {
+      // Keep the status-only message below when the body is not JSON.
+    }
+    throw new Error(detail || `Speech synthesis failed: ${res.status}`);
+  }
+  return res;
+}
+
 export async function synthesizeSpeech(
   text: string,
   opts: { voiceId?: string; speed?: number; signal?: AbortSignal } = {},

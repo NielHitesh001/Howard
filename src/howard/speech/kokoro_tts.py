@@ -311,6 +311,39 @@ class KokoroTTSBackend(TTSBackend):
             metadata={"backend": "kokoro", "lang_code": lang_code},
         )
 
+    def synthesize_stream(
+        self,
+        text: str,
+        *,
+        voice_id: str = _DEFAULT_VOICE_ID,
+        speed: float = 1.0,
+    ):
+        """Incremental generator yielding ``(float32_audio_chunk, 24000)`` per clause.
+
+        Acquires ``_pipeline_lock`` per clause chunk rather than across the entire
+        HTTP stream so an aborted client stream never holds the lock indefinitely.
+        """
+        import numpy as np
+        from howard.howard_voice import split_tts_clauses
+
+        lang_code = self._lang_for_voice(voice_id)
+        clauses = split_tts_clauses(text) or ([text.strip()] if text.strip() else [])
+        for clause in clauses:
+            with self._pipeline_lock:
+                pipeline = self._ensure_pipeline(lang_code)
+                chunk_parts = [
+                    np.asarray(audio, dtype=np.float32)
+                    for _, _, audio in pipeline(
+                        clause,
+                        voice=voice_id,
+                        speed=speed,
+                        split_pattern=r"[,;:.!?—–-]+|\n+",
+                    )
+                ]
+            for arr in chunk_parts:
+                if len(arr):
+                    yield arr, 24000
+
     def available_voices(self) -> List[str]:
         # Curated subset of Kokoro v1.x voices. The full catalog is larger;
         # the list here covers the languages Howard users most commonly

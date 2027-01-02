@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   browserCutoffMs,
+  consumeWavStream,
   createOrderedAudioQueue,
   createVadState,
   DEFAULT_PAUSE_MS_SHORT,
@@ -11,7 +12,9 @@ import {
   likelyIncomplete,
   onlyEnglish,
   oneAtATime,
+  parseStreamingWavHeader,
   passesBrowserSensitivity,
+  pcm16ToFloat32,
   ringSlice,
   soundsFinished,
   stepVad,
@@ -328,5 +331,85 @@ describe('per-sentence TTS streaming & ordered playback queue (Task 2)', () => {
       'play-start:1:audio:Second sentence.',
       'play-start:2:audio:Unpunctuated tail',
     ]);
+  });
+});
+
+describe('streamed RIFF WAV/PCM16 consumer (Task 3)', () => {
+  const makeHeader = (sr = 24000) => {
+    const b = new ArrayBuffer(44);
+    const v = new DataView(b);
+    const put = (at: number, s: string) => [...s].forEach((c, i) => v.setUint8(at + i, c.charCodeAt(0)));
+    put(0, 'RIFF');
+    v.setUint32(4, 0x7fffffff, true);
+    put(8, 'WAVEfmt ');
+    v.setUint32(16, 16, true);
+    v.setUint16(20, 1, true);
+    v.setUint16(22, 1, true);
+    v.setUint32(24, sr, true);
+    v.setUint32(28, sr * 2, true);
+    v.setUint16(32, 2, true);
+    v.setUint16(34, 16, true);
+    put(36, 'data');
+    v.setUint32(40, 0x7fffffff - 36, true);
+    return new Uint8Array(b);
+  };
+
+  it('parses streaming WAV header and handles odd-byte TCP packet splits in PCM16', () => {
+    const hdr = makeHeader(24000);
+    expect(parseStreamingWavHeader(hdr)).toEqual({
+      sampleRate: 24000,
+      channels: 1,
+      bitsPerSample: 16,
+      dataOffset: 44,
+    });
+    const pcm = new Uint8Array(4);
+    const dv = new DataView(pcm.buffer);
+    dv.setInt16(0, 16384, true);
+    dv.setInt16(2, -16384, true);
+
+    const part1 = pcm16ToFloat32(pcm.subarray(0, 3), 1);
+    expect(part1.samples.length).toBe(1);
+    expect(part1.samples[0]).toBeCloseTo(0.5, 4);
+    expect(part1.carry.byteLength).toBe(1);
+
+    const part2 = pcm16ToFloat32(pcm.subarray(3), 1, part1.carry);
+    expect(part2.samples.length).toBe(1);
+    expect(part2.samples[0]).toBeCloseTo(-0.5, 4);
+    expect(part2.carry.byteLength).toBe(0);
+  });
+
+  it('resolves firstAudioReady on chunk 0 while chunk 1 is still streaming', async () => {
+    const hdr = makeHeader(24000);
+    const chunk0 = new Uint8Array(44 + 8);
+    chunk0.set(hdr, 0);
+    new DataView(chunk0.buffer).setInt16(44, 8192, true);
+
+    let pushSecond!: () => void;
+    const secondGate = new Promise<void>((r) => {
+      pushSecond = r;
+    });
+    const stream = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        controller.enqueue(chunk0);
+        await secondGate;
+        const chunk1 = new Uint8Array(8);
+        new DataView(chunk1.buffer).setInt16(0, 16384, true);
+        controller.enqueue(chunk1);
+        controller.close();
+      },
+    });
+
+    const clip = consumeWavStream(new Response(stream, { headers: { 'X-Sample-Rate': '24000' } }));
+    await clip.firstAudioReady; // resolves BEFORE secondGate!
+    const firstSamples = await clip.readChunk();
+    expect(firstSamples?.length).toBe(4);
+    expect(firstSamples?.[0]).toBeCloseTo(0.25, 4);
+
+    pushSecond();
+    const secondSamples = await clip.readChunk();
+    expect(secondSamples?.length).toBe(4);
+    expect(secondSamples?.[0]).toBeCloseTo(0.5, 4);
+    expect(await clip.readChunk()).toBeNull();
+    await clip.streamDone;
   });
 });

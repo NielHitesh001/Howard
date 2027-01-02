@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type React from 'react';
 import { useNavigate } from 'react-router';
 import { Brain, ChevronDown, Crosshair, Eye, History, LayoutGrid, MessageSquarePlus, Mic, MicOff, Send, Settings2, Square, Trash2, X } from 'lucide-react';
-import { authHeaders, fetchHowardDiagnostics, synthesizeSpeech, transcribeAudio } from '../lib/api';
+import { authHeaders, fetchHowardDiagnostics, synthesizeSpeechStream, transcribeAudio } from '../lib/api';
 import { fetchHistory, hub, hudListening, logTurn } from '../lib/phone';
 import { drawSphere, fire, makeMesh } from '../lib/neuralSphere';
 import { createStarkCore, renderStarkCore } from '../lib/starkCore';
@@ -11,7 +11,7 @@ import { isHindi, replyIn, replyLanguage } from '../lib/language';
 import { isBargeIn, isPastEcho, shouldBargeIn, STOP_WORDS } from '../lib/echo';
 import { afterReply, backoff, BANNER, isDown, type Refusal } from '../lib/refusal';
 import { checkNoAudio, checkOwnerPcm, ignoredNote, isIgnoredNote, type Verdict } from '../lib/voiceCheck';
-import { browserCutoffMs, createOrderedAudioQueue, createVadState, DEFAULT_PAUSE_MS_SHORT, drainCompleteSentences, firstClause, likelyIncomplete, oneAtATime, onlyEnglish, passesBrowserSensitivity, ringSlice, soundsFinished, stepVad, sttLanguage, toWav16k, updateVadFloor, whisperCutoffMs, type Ring } from '../lib/utterance';
+import { browserCutoffMs, consumeWavStream, createOrderedAudioQueue, createVadState, DEFAULT_PAUSE_MS_SHORT, drainCompleteSentences, firstClause, likelyIncomplete, oneAtATime, onlyEnglish, passesBrowserSensitivity, ringSlice, soundsFinished, stepVad, sttLanguage, toWav16k, updateVadFloor, whisperCutoffMs, type Ring, type StreamedAudioClip } from '../lib/utterance';
 import { shouldAutoStartMic, transcriptStandbyHint } from '../lib/handsFree';
 import { useSupporter } from '../lib/early';
 import { checkKey, saveKey } from '../lib/license';
@@ -275,11 +275,11 @@ async function* streamTokens(url: string, body: object, signal: AbortSignal, hea
   }
 }
 
-/** Howard's voice from the local server (deep neural voice + metallic effect). */
-async function howardSpeech(
+/** Howard's voice from the local server (streamed chunked RIFF WAV/PCM16). */
+async function howardSpeechStream(
   text: string,
   opts: { voice?: string; rate?: number; signal?: AbortSignal } = {},
-): Promise<Blob> {
+): Promise<Response> {
   const r = await fetch(hub() + '/v1/howard/speak', {
     method: 'POST',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
@@ -291,7 +291,7 @@ async function howardSpeech(
     signal: opts.signal,
   });
   if (!r.ok) throw new Error(`voice ${r.status}`);
-  return r.blob();
+  return r;
 }
 
 function syncVoiceSettings(s: Settings): void {
@@ -663,6 +663,7 @@ export function HowardPage() {
 
   const abortRef = useRef<AbortController | null>(null);
   const sourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const activeSourcesRef = useRef<Set<AudioBufferSourceNode>>(new Set());
   const historyRef = useRef<Array<{ role: string; content: string }>>([]);
   const replyRef = useRef(''); // the reply so far, kept if a new question cuts it off
   const runIdRef = useRef(0);
@@ -1093,24 +1094,86 @@ export function HowardPage() {
   resumeRef.current = resume;
 
   // ----------------------------------------------------------------- speaking
-  const playKokoro = useCallback(async (blob: Blob, runId: number) => {
+  const ensureAudioOut = useCallback(() => {
     const ctx = ctxRef.current ?? new AudioContext();
     ctxRef.current = ctx;
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => undefined);
+    }
     if (!outAnalyserRef.current) {
       const out = ctx.createAnalyser();
       out.fftSize = 1024;
       out.connect(ctx.destination);
       outAnalyserRef.current = out;
     }
+    return ctx;
+  }, []);
+
+  const playKokoro = useCallback(async (blob: Blob, runId: number) => {
+    const ctx = ensureAudioOut();
     const buf = await ctx.decodeAudioData(await blob.arrayBuffer());
     if (runId !== runIdRef.current) return;
     const src = ctx.createBufferSource();
     src.buffer = buf;
     src.connect(outAnalyserRef.current!);
     sourceRef.current = src;
-    await playOut(ctx, src);
-    if (sourceRef.current === src) sourceRef.current = null;
-  }, []);
+    activeSourcesRef.current.add(src);
+    try {
+      await playOut(ctx, src);
+    } finally {
+      activeSourcesRef.current.delete(src);
+      if (sourceRef.current === src) sourceRef.current = null;
+    }
+  }, [ensureAudioOut]);
+
+  const playStreamedClip = useCallback(async (clip: StreamedAudioClip, runId: number) => {
+    await clip.firstAudioReady;
+    if (runId !== runIdRef.current) return;
+    if (clip.fallbackBlob) {
+      await playKokoro(clip.fallbackBlob, runId);
+      return;
+    }
+    const ctx = ensureAudioOut();
+    let nextStart = 0;
+    let lastEndPromise: Promise<void> | null = null;
+    for (;;) {
+      const samples = await clip.readChunk();
+      if (!samples || runId !== runIdRef.current) break;
+      const buf = ctx.createBuffer(1, samples.length, clip.sampleRate);
+      buf.getChannelData(0).set(samples);
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.connect(outAnalyserRef.current!);
+      sourceRef.current = src;
+      activeSourcesRef.current.add(src);
+      const startAt = Math.max(ctx.currentTime + 0.008, nextStart);
+      nextStart = startAt + buf.duration;
+      lastEndPromise = new Promise<void>((resolve) => {
+        const timeoutMs = Math.max(400, Math.ceil((nextStart - ctx.currentTime) * 1000) + 1500);
+        const guard = window.setTimeout(() => {
+          activeSourcesRef.current.delete(src);
+          if (sourceRef.current === src) sourceRef.current = null;
+          resolve();
+        }, timeoutMs);
+        src.onended = () => {
+          window.clearTimeout(guard);
+          activeSourcesRef.current.delete(src);
+          if (sourceRef.current === src) sourceRef.current = null;
+          resolve();
+        };
+        try {
+          src.start(startAt);
+        } catch {
+          window.clearTimeout(guard);
+          activeSourcesRef.current.delete(src);
+          resolve();
+        }
+      });
+    }
+    if (lastEndPromise && runId === runIdRef.current) {
+      await lastEndPromise;
+    }
+  }, [ensureAudioOut, playKokoro]);
 
   const playBrowser = useCallback(
     (text: string, runId: number) =>
@@ -1144,6 +1207,16 @@ export function HowardPage() {
       l.length && l[l.length - 1].role === 'howard' && !l[l.length - 1].text ? l.slice(0, -1) : l,
     );
     if (HAS_BROWSER_VOICE) speechSynthesis.cancel();
+    for (const src of activeSourcesRef.current) {
+      try {
+        src.onended = null;
+        src.stop();
+        src.disconnect();
+      } catch {
+        /* already stopped */
+      }
+    }
+    activeSourcesRef.current.clear();
     try {
       sourceRef.current?.stop();
     } catch {
@@ -1199,35 +1272,43 @@ export function HowardPage() {
       const messages = [{ role: 'system', content: systemPrompt(s) + language }, ...persona, ...historyRef.current.slice(-HISTORY_LIMIT)];
 
       // Sentences are voiced as soon as they complete, in order, so speech
-      // starts long before the whole reply has been generated.
+      // starts long before the whole reply has been generated, and each sentence
+      // itself streams audio chunks so playback starts on chunk 0.
       const engine = s.engine;
       let firstSentenceReady = false;
-      const ttsQueue = createOrderedAudioQueue<Blob>({
+      const ttsQueue = createOrderedAudioQueue<StreamedAudioClip>({
         isCancelled: () => runId !== runIdRef.current || abort.signal.aborted,
         synthesize: async (clean, idx) => {
+          if (engine === 'browser') return null;
           const isFirstTts = idx === 0 && !firstTtsClaimed;
           if (isFirstTts) firstTtsClaimed = true;
           const ttsT0 = isFirstTts ? performance.now() : 0;
-          const blob =
-            engine === 'kokoro'
-              ? await synthesizeSpeech(clean, { voiceId: s.kokoroVoice, speed: s.rate, signal: abort.signal }).catch(() => null)
-              : engine === 'howard'
-                ? await howardSpeech(clean, { voice: s.kokoroVoice, rate: s.rate, signal: abort.signal }).catch(() => null)
-                : null;
-          if (isFirstTts && firstTtsMs === undefined && runId === runIdRef.current && !abort.signal.aborted) {
-            firstTtsMs = Math.round(performance.now() - ttsT0);
-            setLog((l) => {
-              const last = l[l.length - 1];
-              if (!last || last.role !== 'howard') return l;
-              return [...l.slice(0, -1), { ...last, ttsMs: firstTtsMs }];
-            });
-          }
-          return blob;
+          const res = await (engine === 'kokoro'
+            ? synthesizeSpeechStream(clean, { voiceId: s.kokoroVoice, speed: s.rate, signal: abort.signal })
+            : howardSpeechStream(clean, { voice: s.kokoroVoice, rate: s.rate, signal: abort.signal })
+          ).catch(() => null);
+          if (!res) return null;
+          const clip = consumeWavStream(res);
+          void clip.firstAudioReady.then(() => {
+            if (isFirstTts && firstTtsMs === undefined && runId === runIdRef.current && !abort.signal.aborted) {
+              firstTtsMs = Math.round(performance.now() - ttsT0);
+              setLog((l) => {
+                const last = l[l.length - 1];
+                if (!last || last.role !== 'howard') return l;
+                return [...l.slice(0, -1), { ...last, ttsMs: firstTtsMs }];
+              });
+            }
+          });
+          await clip.firstAudioReady;
+          return clip;
         },
-        play: async (blob, clean) => {
+        afterSynthReady: async (clip) => {
+          if (clip) await clip.streamDone;
+        },
+        play: async (clip, clean) => {
           if (runId !== runIdRef.current || abort.signal.aborted) return;
           if (phaseRef.current !== 'speaking') go('speaking');
-          if (engine !== 'browser' && blob) await playKokoro(blob, runId);
+          if (engine !== 'browser' && clip) await playStreamedClip(clip, runId);
           else await playBrowser(clean, runId);
         },
       });
@@ -1439,7 +1520,7 @@ export function HowardPage() {
       abortRef.current = null;
       resume();
     },
-    [go, orbBeat, playBrowser, playKokoro, resume, say],
+    [go, orbBeat, playBrowser, playStreamedClip, resume, say],
   );
 
   /** Speak a server event (fired reminder, morning brief) without asking the model. */
@@ -1453,18 +1534,25 @@ export function HowardPage() {
       say({ role: 'howard', text: shown });
       spokenRef.current = shown;
       go('speaking');
-      const queue = createOrderedAudioQueue<Blob>({
+      const queue = createOrderedAudioQueue<StreamedAudioClip>({
         isCancelled: () => runId !== runIdRef.current || abort.signal.aborted,
         synthesize: async (part) => {
           if (s.engine === 'browser') return null;
-          return (s.engine === 'howard'
-            ? howardSpeech(part, { voice: s.kokoroVoice, rate: s.rate, signal: abort.signal })
-            : synthesizeSpeech(part, { voiceId: s.kokoroVoice, speed: s.rate, signal: abort.signal })
+          const res = await (s.engine === 'howard'
+            ? howardSpeechStream(part, { voice: s.kokoroVoice, rate: s.rate, signal: abort.signal })
+            : synthesizeSpeechStream(part, { voiceId: s.kokoroVoice, speed: s.rate, signal: abort.signal })
           ).catch(() => null);
+          if (!res) return null;
+          const clip = consumeWavStream(res);
+          await clip.firstAudioReady;
+          return clip;
         },
-        play: async (blob, part) => {
+        afterSynthReady: async (clip) => {
+          if (clip) await clip.streamDone;
+        },
+        play: async (clip, part) => {
           if (runId !== runIdRef.current || abort.signal.aborted) return;
-          if (s.engine !== 'browser' && blob) await playKokoro(blob, runId);
+          if (s.engine !== 'browser' && clip) await playStreamedClip(clip, runId);
           else await playBrowser(part, runId);
         },
       });
@@ -1476,7 +1564,7 @@ export function HowardPage() {
       if (abortRef.current === abort) abortRef.current = null;
       if (runId === runIdRef.current) resume();
     },
-    [go, playBrowser, playKokoro, resume, say],
+    [go, playBrowser, playStreamedClip, resume, say],
   );
 
   // Reminders and the morning brief. While this page is listening it speaks

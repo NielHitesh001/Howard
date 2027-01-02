@@ -3942,41 +3942,60 @@ class _SpeakRequest(BaseModel):
 
 
 @howard_router.post("/v1/howard/speak")
-def howard_speak(req: _SpeakRequest, request: Request) -> Response:
-    """Howard's voice for the HUD: Edge neural voice + metallic effect, as WAV."""
+def howard_speak(req: _SpeakRequest, request: Request) -> StreamingResponse:
+    """Stream Howard's voice (Edge neural + metallic DSP) as chunked RIFF WAV/PCM16.
+
+    Response headers:
+    - ``X-TTS-Ms``: server time (ms) until the *first* audio chunk is ready.
+    - ``X-TTS-Cached``: ``"1"`` if the first chunk was served from the in-memory LRU cache, ``"0"`` otherwise.
+    - ``X-Voice-Id`` / ``X-Voice-Rate`` / ``X-Sample-Rate``: active voice, rate, and PCM sample rate.
+    """
     _check(request, json_body=True)
     from howard import howard_voice
     from howard.server import voice_telemetry
 
     v_id = howard_voice.resolve_voice(req.voice)
     v_rate = howard_voice.resolve_rate(req.rate)
-    before_hits = howard_voice._short.cache_info().hits if len(req.text) <= 60 else 0
     t0 = time.perf_counter()
+    gen = howard_voice.synth_stream(req.text, voice=v_id, rate=v_rate)
     try:
-        audio, sr = howard_voice.synth(req.text, voice=v_id, rate=v_rate)
-        wav = howard_voice.wav_bytes(audio, sr)
+        first = next(gen, None)
+        if first is None:
+            raise ValueError("empty text")
+        first_audio, sr, first_cached = first
     except Exception as exc:
         logger.warning("Howard voice failed: %s", type(exc).__name__)
         raise HTTPException(status_code=503, detail="voice unavailable") from exc
-    tts_ms = round((time.perf_counter() - t0) * 1000, 1)
-    after_hits = howard_voice._short.cache_info().hits if len(req.text) <= 60 else 0
-    cached = after_hits > before_hits
+
+    first_tts_ms = round((time.perf_counter() - t0) * 1000, 1)
     voice_telemetry.record_tts(
         engine="howard",
-        tts_ms=tts_ms,
+        tts_ms=first_tts_ms,
         chars=len(req.text),
         voice_id=v_id,
-        cached=cached,
+        cached=first_cached,
     )
-    return Response(
-        wav,
+
+    def stream_wav():
+        yield howard_voice.streaming_wav_header(sr) + howard_voice.pcm16_bytes(first_audio)
+        for chunk_audio, _chunk_sr, _cached in gen:
+            try:
+                yield howard_voice.pcm16_bytes(chunk_audio)
+            except Exception as exc:
+                logger.warning("Howard voice stream chunk failed: %s", type(exc).__name__)
+                break
+
+    return StreamingResponse(
+        stream_wav(),
         media_type="audio/wav",
         headers={
             "Cache-Control": "no-store",
-            "X-TTS-Ms": str(tts_ms),
-            "X-TTS-Cached": "1" if cached else "0",
+            "X-Accel-Buffering": "no",
+            "X-TTS-Ms": str(first_tts_ms),
+            "X-TTS-Cached": "1" if first_cached else "0",
             "X-Voice-Id": v_id,
             "X-Voice-Rate": v_rate,
+            "X-Sample-Rate": str(sr),
         },
     )
 

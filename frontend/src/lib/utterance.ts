@@ -215,6 +215,226 @@ export function createOrderedAudioQueue<T>(opts: {
   };
 }
 
+export type WavStreamInfo = {
+  sampleRate: number;
+  channels: number;
+  bitsPerSample: number;
+  dataOffset: number;
+};
+
+/**
+ * Parse a standard RIFF/WAVE PCM16 header from the initial bytes of a streamed TTS response.
+ * Returns `null` if the buffer is not PCM16 RIFF WAVE (caller can fall back to `decodeAudioData`).
+ */
+export function parseStreamingWavHeader(bytes: Uint8Array): WavStreamInfo | null {
+  if (bytes.byteLength < 44) return null;
+  const ascii = (from: number, len: number) =>
+    String.fromCharCode(...bytes.subarray(from, from + len));
+  if (ascii(0, 4) !== 'RIFF' || ascii(8, 4) !== 'WAVE') return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let pos = 12;
+  let audioFormat = 0;
+  let channels = 1;
+  let sampleRate = 24000;
+  let bitsPerSample = 16;
+  while (pos + 8 <= bytes.byteLength) {
+    const id = ascii(pos, 4);
+    const size = view.getUint32(pos + 4, true);
+    if (id === 'fmt ') {
+      if (pos + 8 + 16 > bytes.byteLength) return null;
+      audioFormat = view.getUint16(pos + 8, true);
+      channels = view.getUint16(pos + 10, true);
+      sampleRate = view.getUint32(pos + 12, true);
+      bitsPerSample = view.getUint16(pos + 22, true);
+    } else if (id === 'data') {
+      if (audioFormat !== 1 || bitsPerSample !== 16 || channels < 1) return null;
+      return { sampleRate, channels, bitsPerSample, dataOffset: pos + 8 };
+    }
+    pos += 8 + size + (size % 2);
+  }
+  return null;
+}
+
+/**
+ * Decode 16-bit signed little-endian PCM bytes into normalized Float32 mono samples,
+ * returning any trailing odd byte in `carry` for the next streamed network chunk.
+ */
+export function pcm16ToFloat32(
+  chunk: Uint8Array,
+  channels = 1,
+  prevCarry?: Uint8Array,
+): { samples: Float32Array; carry: Uint8Array } {
+  let merged = chunk;
+  if (prevCarry && prevCarry.byteLength > 0) {
+    merged = new Uint8Array(prevCarry.byteLength + chunk.byteLength);
+    merged.set(prevCarry, 0);
+    merged.set(chunk, prevCarry.byteLength);
+  }
+  const frameBytes = 2 * Math.max(1, channels);
+  const usableBytes = merged.byteLength - (merged.byteLength % frameBytes);
+  const frames = usableBytes / frameBytes;
+  const samples = new Float32Array(frames);
+  const view = new DataView(merged.buffer, merged.byteOffset, usableBytes);
+  if (channels === 1) {
+    for (let i = 0; i < frames; i++) {
+      samples[i] = view.getInt16(i * 2, true) / 32768;
+    }
+  } else {
+    for (let i = 0; i < frames; i++) {
+      let sum = 0;
+      for (let c = 0; c < channels; c++) {
+        sum += view.getInt16(i * frameBytes + c * 2, true) / 32768;
+      }
+      samples[i] = sum / channels;
+    }
+  }
+  return {
+    samples,
+    carry: merged.slice(usableBytes),
+  };
+}
+
+export type StreamedAudioClip = {
+  sampleRate: number;
+  firstAudioReady: Promise<void>;
+  streamDone: Promise<void>;
+  fallbackBlob: Blob | null;
+  readChunk: () => Promise<Float32Array | null>;
+};
+
+/**
+ * Incrementally consume a streaming `audio/wav` `Response` into float32 PCM chunks.
+ * - `firstAudioReady` resolves the moment the first decoded audio frames arrive
+ *   (so playback starts immediately before the rest of the clip finishes generating).
+ * - `streamDone` resolves once the HTTP stream closes (so the next sentence's TTS
+ *   prefetch begins right away while the current sentence is still playing out loud).
+ */
+export function consumeWavStream(res: Response): StreamedAudioClip {
+  if (!res.body || typeof res.body.getReader !== 'function') {
+    let fallbackBlob: Blob | null = null;
+    const p = res
+      .blob()
+      .then((b) => {
+        fallbackBlob = b;
+      })
+      .catch(() => undefined);
+    const clip: StreamedAudioClip = {
+      sampleRate: 24000,
+      firstAudioReady: p,
+      streamDone: p,
+      get fallbackBlob() {
+        return fallbackBlob;
+      },
+      readChunk: async () => null,
+    };
+    return clip;
+  }
+
+  const queue: Float32Array[] = [];
+  let ended = false;
+  let sampleRate = Number(res.headers.get('x-sample-rate')) || 24000;
+  let fallbackBlob: Blob | null = null;
+  let waiter: (() => void) | null = null;
+  const wake = () => {
+    const w = waiter;
+    waiter = null;
+    w?.();
+  };
+
+  let resolveFirst!: () => void;
+  let firstResolved = false;
+  const firstAudioReady = new Promise<void>((r) => {
+    resolveFirst = r;
+  });
+  const markFirst = () => {
+    if (!firstResolved) {
+      firstResolved = true;
+      resolveFirst();
+    }
+  };
+
+  const streamDone = (async () => {
+    const reader = res.body!.getReader();
+    let headerBuf = new Uint8Array(0);
+    let header: WavStreamInfo | null = null;
+    let rawFallback: Uint8Array[] | null = null;
+    let carry = new Uint8Array(0);
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || !value.byteLength) continue;
+        if (rawFallback) {
+          rawFallback.push(value);
+          continue;
+        }
+        if (!header) {
+          const next = new Uint8Array(headerBuf.byteLength + value.byteLength);
+          next.set(headerBuf, 0);
+          next.set(value, headerBuf.byteLength);
+          headerBuf = next;
+          if (headerBuf.byteLength < 44) continue;
+          header = parseStreamingWavHeader(headerBuf);
+          if (!header) {
+            rawFallback = [headerBuf];
+            continue;
+          }
+          sampleRate = header.sampleRate;
+          const bodyBytes = headerBuf.subarray(header.dataOffset);
+          headerBuf = new Uint8Array(0);
+          if (bodyBytes.byteLength > 0) {
+            const dec = pcm16ToFloat32(bodyBytes, header.channels, carry);
+            carry = new Uint8Array(dec.carry);
+            if (dec.samples.length > 0) {
+              queue.push(dec.samples);
+              markFirst();
+              wake();
+            }
+          }
+          continue;
+        }
+        const dec = pcm16ToFloat32(value, header.channels, carry);
+        carry = new Uint8Array(dec.carry);
+        if (dec.samples.length > 0) {
+          queue.push(dec.samples);
+          markFirst();
+          wake();
+        }
+      }
+      if (rawFallback) {
+        fallbackBlob = new Blob(rawFallback as BlobPart[], { type: 'audio/wav' });
+      } else if (!header && headerBuf.byteLength > 0) {
+        fallbackBlob = new Blob([headerBuf], { type: 'audio/wav' });
+      }
+    } catch {
+      // Aborted or interrupted stream: close out cleanly.
+    } finally {
+      ended = true;
+      markFirst();
+      wake();
+    }
+  })();
+
+  return {
+    get sampleRate() {
+      return sampleRate;
+    },
+    firstAudioReady,
+    streamDone,
+    get fallbackBlob() {
+      return fallbackBlob;
+    },
+    async readChunk(): Promise<Float32Array | null> {
+      while (queue.length === 0 && !ended) {
+        await new Promise<void>((r) => {
+          waiter = r;
+        });
+      }
+      return queue.shift() ?? null;
+    },
+  };
+}
+
 /** How long to stay quiet before a finished sentence is answered: well under the pause
  *  set in Settings, which stays the limit for one that sounds unfinished. */
 export const finishedPauseMs = (pauseMs: number, pauseMsShort?: number): number => {
